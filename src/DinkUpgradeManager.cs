@@ -1,0 +1,432 @@
+using System;
+using System.Collections.Generic;
+using Photon.Pun;
+using REPOLib.Modules;
+using UnityEngine;
+using UnityEngine.Events;
+
+namespace RepoDink
+{
+    public static class DinkUpgradeManager
+    {
+        public const string UpgradeId = "DinkLength";
+        public const string ItemAssetName = "Item Upgrade Dink Length";
+
+        public static Item DinkItem { get; private set; }
+        public static PlayerUpgrade DinkUpgrade { get; private set; }
+
+        private static bool _initialized;
+        private static GameObject _prefabContainer;
+
+        public static void EnsureRegistered(StatsManager statsManager)
+        {
+            if (statsManager == null)
+            {
+                return;
+            }
+
+            if (_initialized)
+            {
+                EnsureUpgradeInfo(statsManager);
+                return;
+            }
+
+            Item templateItem = FindTemplateUpgradeItem(statsManager);
+            if (templateItem == null || templateItem.prefab == null || templateItem.prefab.Prefab == null)
+            {
+                DinkPlugin.Log?.LogError("DinkUpgradeManager: Could not find a vanilla player upgrade template in StatsManager.itemDictionary.");
+                return;
+            }
+
+            GameObject templatePrefab = templateItem.prefab.Prefab;
+
+            _prefabContainer = new GameObject("RepoDinkPrefabContainer");
+            _prefabContainer.SetActive(false);
+            UnityEngine.Object.DontDestroyOnLoad(_prefabContainer);
+
+            GameObject prefabClone = UnityEngine.Object.Instantiate(templatePrefab, _prefabContainer.transform);
+            prefabClone.name = ItemAssetName;
+            prefabClone.SetActive(true);
+            prefabClone.hideFlags = HideFlags.None;
+
+            PhotonView photonView = prefabClone.GetComponent<PhotonView>();
+            if (photonView != null)
+            {
+                photonView.ViewID = 0;
+            }
+
+            StripVanillaUpgradeTriggers(prefabClone);
+            prefabClone.AddComponent<DinkUpgradeTrigger>();
+
+            ColorPresets colorPreset = ScriptableObject.CreateInstance<ColorPresets>();
+            colorPreset.name = "ColorPreset_DinkUpgrade";
+            colorPreset.colorMain = new Color(0.95f, 0.52f, 0.65f, 1f);
+            colorPreset.colorLight = new Color(1.0f, 0.78f, 0.85f, 1f);
+            colorPreset.colorDark = new Color(0.65f, 0.25f, 0.38f, 1f);
+
+            Item customItem = UnityEngine.Object.Instantiate(templateItem);
+            customItem.name = ItemAssetName;
+            customItem.itemName = DinkConfig.UpgradeDisplayName.Value;
+            customItem.itemNameLocalized = null;
+            customItem.description = "Increases your dink length. Makes you slower because it drags on the ground.";
+            customItem.disabled = false;
+            customItem.maxAmount = 999;
+            customItem.maxAmountInShop = Mathf.Max(10, DinkConfig.GuaranteedShopCount.Value);
+            customItem.maxPurchase = false;
+            customItem.maxPurchaseAmount = 0;
+            customItem.minPlayerCount = 1;
+            customItem.colorPreset = colorPreset;
+
+            Value priceValue = templateItem.value != null
+                ? UnityEngine.Object.Instantiate(templateItem.value)
+                : ScriptableObject.CreateInstance<Value>();
+            float priceMult = Mathf.Max(0.05f, DinkConfig.PriceMultiplierRelativeToVanilla.Value);
+            float baseMin = templateItem.value != null ? templateItem.value.valueMin : 4f;
+            float baseMax = templateItem.value != null ? templateItem.value.valueMax : 6f;
+            priceValue.name = "Value_DinkUpgrade";
+            priceValue.valueMin = Mathf.Max(1f, Mathf.Round(baseMin * priceMult));
+            priceValue.valueMax = Mathf.Max(priceValue.valueMin, Mathf.Round(baseMax * priceMult));
+            customItem.value = priceValue;
+
+            ItemAttributes attrs = prefabClone.GetComponent<ItemAttributes>();
+            attrs.item = customItem;
+            attrs.itemName = customItem.itemName;
+            attrs.itemAssetName = customItem.name;
+            attrs.colorPreset = colorPreset;
+            attrs.itemValueMin = customItem.value.valueMin;
+            attrs.itemValueMax = customItem.value.valueMax;
+            attrs.hasIcon = false;
+            attrs.icon = null;
+
+            ItemUpgrade itemUpgrade = prefabClone.GetComponent<ItemUpgrade>();
+            itemUpgrade.upgradeEvent = new UnityEvent();
+            itemUpgrade.colorPreset = colorPreset;
+            itemUpgrade.beamColor = colorPreset.colorMain;
+            itemUpgrade.isPlayerUpgrade = true;
+
+            CustomizeCanisterVisuals(prefabClone, colorPreset);
+
+            PrefabRef prefabRef = Items.RegisterItem(attrs);
+            if (prefabRef == null)
+            {
+                DinkPlugin.Log?.LogError("DinkUpgradeManager: REPOLib Items.RegisterItem returned null.");
+                return;
+            }
+
+            DinkUpgrade = Upgrades.GetUpgrade(UpgradeId)
+                ?? Upgrades.RegisterUpgrade(UpgradeId, customItem, OnUpgradeStart, OnUpgradeApplied);
+            DinkItem = customItem;
+            _initialized = true;
+
+            EnsureUpgradeInfo(statsManager);
+
+            DinkPlugin.Log?.LogInfo(
+                $"Registered upgrade '{customItem.itemName}' (ID: {UpgradeId}, Value: {priceValue.valueMin}-{priceValue.valueMax}, Prefab: {prefabRef.ResourcePath})."
+            );
+        }
+
+        private static void EnsureUpgradeInfo(StatsManager statsManager)
+        {
+            if (statsManager.upgradesInfo == null)
+            {
+                return;
+            }
+
+            if (!statsManager.upgradesInfo.ContainsKey(UpgradeId))
+            {
+                statsManager.upgradesInfo[UpgradeId] = new StatsManager.UpgradeInfo
+                {
+                    displayName = DinkConfig.UpgradeDisplayName.Value,
+                    displayNameLocalized = null
+                };
+            }
+        }
+
+        private static Item FindTemplateUpgradeItem(StatsManager statsManager)
+        {
+            if (statsManager.itemDictionary == null)
+            {
+                return null;
+            }
+
+            Item fallback = null;
+            foreach (Item item in statsManager.itemDictionary.Values)
+            {
+                if (item == null || item.prefab == null || item.prefab.Prefab == null)
+                {
+                    continue;
+                }
+
+                GameObject go = item.prefab.Prefab;
+                ItemUpgrade upgrade = go.GetComponent<ItemUpgrade>();
+                if (upgrade == null || !upgrade.isPlayerUpgrade)
+                {
+                    continue;
+                }
+
+                if (go.GetComponent<ItemAttributes>() == null || go.GetComponent<ItemToggle>() == null)
+                {
+                    continue;
+                }
+
+                if (item.name.IndexOf("Sprint", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    item.name.IndexOf("Health", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return item;
+                }
+
+                if (fallback == null)
+                {
+                    fallback = item;
+                }
+            }
+
+            return fallback;
+        }
+
+        private static void StripVanillaUpgradeTriggers(GameObject prefabClone)
+        {
+            MonoBehaviour[] behaviours = prefabClone.GetComponents<MonoBehaviour>();
+            foreach (MonoBehaviour comp in behaviours)
+            {
+                if (comp == null)
+                {
+                    continue;
+                }
+
+                Type type = comp.GetType();
+                if (type.Name.StartsWith("ItemUpgrade", StringComparison.Ordinal) &&
+                    type != typeof(ItemUpgrade) &&
+                    type != typeof(ItemUpgradeParticleEffects))
+                {
+                    UnityEngine.Object.DestroyImmediate(comp);
+                }
+            }
+        }
+
+        private static void CustomizeCanisterVisuals(GameObject prefabClone, ColorPresets colorPreset)
+        {
+            MeshRenderer[] renderers = prefabClone.GetComponentsInChildren<MeshRenderer>(true);
+            Bounds combinedBounds = new Bounds(prefabClone.transform.position, Vector3.zero);
+            bool hasBounds = false;
+            Material baseMat = null;
+
+            foreach (MeshRenderer mr in renderers)
+            {
+                if (mr == null)
+                {
+                    continue;
+                }
+
+                if (!hasBounds)
+                {
+                    combinedBounds = mr.bounds;
+                    hasBounds = true;
+                }
+                else
+                {
+                    combinedBounds.Encapsulate(mr.bounds);
+                }
+
+                Material[] mats = mr.materials;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    Material mat = mats[i];
+                    if (mat == null)
+                    {
+                        continue;
+                    }
+
+                    if (baseMat == null)
+                    {
+                        baseMat = mat;
+                    }
+
+                    TintMaterial(mat, colorPreset.colorMain, 0.45f);
+                }
+            }
+
+            Vector3 localTop = hasBounds
+                ? prefabClone.transform.InverseTransformPoint(new Vector3(combinedBounds.center.x, combinedBounds.max.y, combinedBounds.center.z))
+                : new Vector3(0f, 0.22f, 0f);
+
+            GameObject topper = new GameObject("DinkCanisterTopper");
+            topper.transform.SetParent(prefabClone.transform, false);
+            topper.transform.localPosition = localTop + new Vector3(0f, 0.015f, 0f);
+
+            Material shaftMat = CreateTintMaterial(baseMat, new Color(0.92f, 0.68f, 0.58f, 1f));
+            Material tipMat = CreateTintMaterial(baseMat, colorPreset.colorMain);
+
+            CreateTopperPrimitive(PrimitiveType.Sphere, "BallL", topper.transform, new Vector3(-0.022f, 0.018f, -0.01f), new Vector3(0.036f, 0.036f, 0.036f), shaftMat);
+            CreateTopperPrimitive(PrimitiveType.Sphere, "BallR", topper.transform, new Vector3(0.022f, 0.018f, -0.01f), new Vector3(0.036f, 0.036f, 0.036f), shaftMat);
+            CreateTopperPrimitive(PrimitiveType.Capsule, "Shaft", topper.transform, new Vector3(0f, 0.07f, 0f), new Vector3(0.042f, 0.055f, 0.042f), shaftMat);
+            CreateTopperPrimitive(PrimitiveType.Sphere, "Tip", topper.transform, new Vector3(0f, 0.125f, 0f), new Vector3(0.048f, 0.048f, 0.048f), tipMat);
+        }
+
+        private static void CreateTopperPrimitive(
+            PrimitiveType primitiveType,
+            string name,
+            Transform parent,
+            Vector3 localPos,
+            Vector3 localScale,
+            Material material)
+        {
+            GameObject obj = GameObject.CreatePrimitive(primitiveType);
+            obj.name = name;
+            Collider col = obj.GetComponent<Collider>();
+            if (col != null)
+            {
+                UnityEngine.Object.DestroyImmediate(col);
+            }
+
+            obj.transform.SetParent(parent, false);
+            obj.transform.localPosition = localPos;
+            obj.transform.localScale = localScale;
+
+            MeshRenderer mr = obj.GetComponent<MeshRenderer>();
+            if (mr != null && material != null)
+            {
+                mr.sharedMaterial = material;
+            }
+        }
+
+        private static Material CreateTintMaterial(Material template, Color color)
+        {
+            Material mat = template != null
+                ? new Material(template)
+                : new Material(Shader.Find("Standard") ?? Shader.Find("Sprites/Default"));
+            ApplyColorToMaterial(mat, color);
+            return mat;
+        }
+
+        private static void TintMaterial(Material mat, Color targetColor, float blend)
+        {
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", Color.Lerp(mat.GetColor("_Color"), targetColor, blend));
+            }
+            if (mat.HasProperty("_BaseColor"))
+            {
+                mat.SetColor("_BaseColor", Color.Lerp(mat.GetColor("_BaseColor"), targetColor, blend));
+            }
+        }
+
+        private static void ApplyColorToMaterial(Material mat, Color color)
+        {
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", color);
+            }
+            if (mat.HasProperty("_BaseColor"))
+            {
+                mat.SetColor("_BaseColor", color);
+            }
+            if (mat.HasProperty("_EmissionColor"))
+            {
+                mat.SetColor("_EmissionColor", color * 0.15f);
+            }
+        }
+
+        public static void AddLevelForLocalPlayer(PlayerAvatar player)
+        {
+            if (DinkUpgrade == null || player == null)
+            {
+                return;
+            }
+
+            int newLevel = DinkUpgrade.AddLevel(player, 1);
+
+            if (DinkConfig.ShowUpgradeFocusText.Value)
+            {
+                int slowPct = Mathf.RoundToInt((1f - GetSpeedMultiplier(newLevel, false)) * 100f);
+                SemiFunc.UIFocusText(
+                    $"DINK LENGTH LV.{newLevel} (-{slowPct}% SPEED)",
+                    new Color(1f, 0.55f, 0.7f, 1f),
+                    Color.white,
+                    2.5f
+                );
+            }
+        }
+
+        private static void OnUpgradeStart(PlayerAvatar player, int level)
+        {
+            RefreshPlayerVisual(player, level, animate: false);
+        }
+
+        private static void OnUpgradeApplied(PlayerAvatar player, int level)
+        {
+            RefreshPlayerVisual(player, level, animate: true);
+        }
+
+        private static void RefreshPlayerVisual(PlayerAvatar player, int level, bool animate)
+        {
+            if (player == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < PlayerDinkVisual.ActiveVisuals.Count; i++)
+            {
+                PlayerDinkVisual visual = PlayerDinkVisual.ActiveVisuals[i];
+                if (visual != null && visual.Avatar == player)
+                {
+                    visual.SetLevel(level, animate);
+                }
+            }
+        }
+
+        public static int GetDinkLevel(PlayerAvatar player)
+        {
+            if (player == null || string.IsNullOrEmpty(player.steamID))
+            {
+                return 0;
+            }
+
+            if (DinkUpgrade != null)
+            {
+                return Mathf.Max(0, DinkUpgrade.GetLevel(player));
+            }
+
+            StatsManager stats = StatsManager.instance;
+            if (stats != null && stats.dictionaryOfDictionaries != null &&
+                stats.dictionaryOfDictionaries.TryGetValue("playerUpgrade" + UpgradeId, out Dictionary<string, int> dict) &&
+                dict != null &&
+                dict.TryGetValue(player.steamID, out int level))
+            {
+                return Mathf.Max(0, level);
+            }
+
+            return 0;
+        }
+
+        public static float GetSpeedMultiplier(int level, bool isCrouchingOrCrawling)
+        {
+            if (level <= 0)
+            {
+                return 1f;
+            }
+
+            float perLevel = Mathf.Clamp(DinkConfig.SlowdownPerUpgrade.Value, 0.01f, 0.5f);
+            float mult = Mathf.Pow(1f - perLevel, level);
+
+            if (isCrouchingOrCrawling)
+            {
+                mult *= Mathf.Clamp(DinkConfig.CrouchExtraDragMultiplier.Value, 0.5f, 1.0f);
+            }
+
+            return Mathf.Clamp(mult, DinkConfig.MinSpeedMultiplier.Value, 1f);
+        }
+
+        public static void RefreshAllPlayerVisuals()
+        {
+            for (int i = 0; i < PlayerDinkVisual.ActiveVisuals.Count; i++)
+            {
+                PlayerDinkVisual visual = PlayerDinkVisual.ActiveVisuals[i];
+                if (visual != null)
+                {
+                    visual.SyncLevelFromStats(animate: false);
+                }
+            }
+        }
+    }
+}

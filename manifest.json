@@ -1,0 +1,10 @@
+{
+  "name": "RepoDink",
+  "version_number": "1.0.0",
+  "website_url": "https://github.com/borsboomT/RepoDink",
+  "description": "Gives every player a procedural dragging dink and adds a guaranteed shop upgrade that makes it longer while slowing you down from ground drag.",
+  "dependencies": [
+    "BepInEx-BepInExPack-5.4.2100",
+    "Zehs-REPOLib-4.5.1"
+  ]
+}
