@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4 - Live Anchor Offsets & Player Color Matching Fix
+- Fixed `MatchPlayerColor` (and canister/material tinting) to target R.E.P.O.'s custom body shader properties (`_AlbedoColor` and `_FresnelColor`) and clone/read live `PlayerCosmetics.playerMaterials` so both in-game players and the menu avatar match accurately.
+- Fixed `AnchorOffsetY` / `AnchorOffsetZ` (and added `AnchorOffsetX`) so anchor offsets apply live every frame when adjusted in-game instead of only once at `Start()`.
+
 ## 1.0.3 - Shop Registration & Spawning Fix
 - Fixed the **Dink Length Upgrade** not appearing in the shop: moved registration from the editor-only `StatsManager.LoadItemsFromFolder` to runtime `StatsManager.Start` and `StatsManager.RunStartStats` (running before REPOLib's `RunStartStatsPatch`), with a fallback check in `PunManager.ShopPopulateItemVolumes`.
 - Hardened template lookup (`item_upgrade`/`player_upgrade` + child `ItemUpgrade`/`ItemToggle`), canister topper mesh-bounds positioning, and shop `ItemVolume` matching/fallback spawning.

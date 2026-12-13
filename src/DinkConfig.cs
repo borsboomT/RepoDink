@@ -34,6 +34,7 @@ namespace RepoDink
         public static ConfigEntry<bool> VisibleInFirstPerson { get; private set; }
         public static ConfigEntry<bool> ShowOnMenuAvatar { get; private set; }
         public static ConfigEntry<bool> EnableDragDust { get; private set; }
+        public static ConfigEntry<float> AnchorOffsetX { get; private set; }
         public static ConfigEntry<float> AnchorOffsetY { get; private set; }
         public static ConfigEntry<float> AnchorOffsetZ { get; private set; }
 
@@ -198,18 +199,34 @@ namespace RepoDink
                 "Emit subtle dust puffs when dragging along the floor while moving."
             );
 
+            AnchorOffsetX = config.Bind(
+                "Visuals & Physics",
+                "AnchorOffsetX",
+                0.0f,
+                new ConfigDescription(
+                    "Fine-tune horizontal (left/right) anchor offset in meters.",
+                    new AcceptableValueRange<float>(-1.0f, 1.0f)
+                )
+            );
+
             AnchorOffsetY = config.Bind(
                 "Visuals & Physics",
                 "AnchorOffsetY",
                 0.0f,
-                "Fine-tune vertical anchor offset in meters."
+                new ConfigDescription(
+                    "Fine-tune vertical anchor offset in meters.",
+                    new AcceptableValueRange<float>(-1.0f, 1.0f)
+                )
             );
 
             AnchorOffsetZ = config.Bind(
                 "Visuals & Physics",
                 "AnchorOffsetZ",
                 0.0f,
-                "Fine-tune forward anchor offset in meters."
+                new ConfigDescription(
+                    "Fine-tune forward anchor offset in meters.",
+                    new AcceptableValueRange<float>(-1.0f, 1.0f)
+                )
             );
         }
     }

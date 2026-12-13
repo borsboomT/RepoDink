@@ -342,6 +342,14 @@ namespace RepoDink
 
         private static void TintMaterial(Material mat, Color targetColor, float blend)
         {
+            if (mat.HasProperty("_AlbedoColor"))
+            {
+                mat.SetColor("_AlbedoColor", Color.Lerp(mat.GetColor("_AlbedoColor"), targetColor, blend));
+            }
+            if (mat.HasProperty("_FresnelColor"))
+            {
+                mat.SetColor("_FresnelColor", Color.Lerp(mat.GetColor("_FresnelColor"), targetColor, blend));
+            }
             if (mat.HasProperty("_Color"))
             {
                 mat.SetColor("_Color", Color.Lerp(mat.GetColor("_Color"), targetColor, blend));
@@ -354,6 +362,14 @@ namespace RepoDink
 
         private static void ApplyColorToMaterial(Material mat, Color color)
         {
+            if (mat.HasProperty("_AlbedoColor"))
+            {
+                mat.SetColor("_AlbedoColor", color);
+            }
+            if (mat.HasProperty("_FresnelColor"))
+            {
+                mat.SetColor("_FresnelColor", Color.Lerp(color, Color.white, 0.25f));
+            }
             if (mat.HasProperty("_Color"))
             {
                 mat.SetColor("_Color", color);
