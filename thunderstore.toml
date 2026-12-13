@@ -4,7 +4,7 @@ schemaVersion = "0.0.1"
 [package]
 namespace = "BleepBloop"
 name = "RepoDink"
-versionNumber = "1.0.2"
+versionNumber = "1.0.3"
 description = "Gives every player a physics-simulated dragging dink and adds a guaranteed shop upgrade that makes it longer while slowing you down from ground drag."
 websiteUrl = "https://github.com/borsboomT/RepoDink"
 containsNsfwContent = true

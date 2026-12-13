@@ -10,8 +10,12 @@ namespace RepoDink
 
         private void Awake()
         {
-            _itemToggle = GetComponent<ItemToggle>();
-            _itemUpgrade = GetComponent<ItemUpgrade>();
+            _itemToggle = GetComponent<ItemToggle>()
+                ?? GetComponentInChildren<ItemToggle>(true)
+                ?? GetComponentInParent<ItemToggle>();
+            _itemUpgrade = GetComponent<ItemUpgrade>()
+                ?? GetComponentInChildren<ItemUpgrade>(true)
+                ?? GetComponentInParent<ItemUpgrade>();
 
             if (_itemUpgrade != null)
             {

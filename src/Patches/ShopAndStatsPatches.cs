@@ -8,11 +8,27 @@ namespace RepoDink.Patches
     [HarmonyPatch]
     internal static class ShopAndStatsPatches
     {
-        [HarmonyPatch(typeof(StatsManager), nameof(StatsManager.LoadItemsFromFolder))]
+        [HarmonyPatch(typeof(StatsManager), nameof(StatsManager.Start))]
         [HarmonyPostfix]
-        private static void LoadItemsFromFolderPostfix(StatsManager __instance)
+        private static void StatsManagerStartPostfix(StatsManager __instance)
         {
             DinkUpgradeManager.EnsureRegistered(__instance);
+        }
+
+        [HarmonyPatch(typeof(StatsManager), nameof(StatsManager.RunStartStats))]
+        [HarmonyPrefix]
+        private static void StatsManagerRunStartStatsPrefix(StatsManager __instance)
+        {
+            DinkUpgradeManager.EnsureRegistered(__instance);
+        }
+
+        [HarmonyPatch(typeof(StatsManager), nameof(StatsManager.RunStartStats))]
+        [HarmonyPostfix]
+        [HarmonyPriority(Priority.Low)]
+        private static void StatsManagerRunStartStatsPostfix(StatsManager __instance)
+        {
+            DinkUpgradeManager.EnsureUpgradeInfo(__instance);
+            DinkUpgradeManager.SyncDictionaryFromStatsManager();
         }
 
         [HarmonyPatch(typeof(ItemAttributes), nameof(ItemAttributes.GetItemNameLocalized))]
@@ -34,10 +50,24 @@ namespace RepoDink.Patches
         {
             __state = null;
 
-            if (!SemiFunc.IsMasterClientOrSingleplayer() ||
-                ShopManager.instance == null ||
-                DinkUpgradeManager.DinkItem == null)
+            if (!SemiFunc.IsMasterClientOrSingleplayer())
             {
+                return;
+            }
+
+            if (DinkUpgradeManager.DinkItem == null && StatsManager.instance != null)
+            {
+                DinkUpgradeManager.EnsureRegistered(StatsManager.instance);
+            }
+
+            if (ShopManager.instance == null)
+            {
+                return;
+            }
+
+            if (DinkUpgradeManager.DinkItem == null)
+            {
+                DinkPlugin.Log?.LogWarning("ShopPopulateItemVolumesPrefix: DinkItem is null; cannot guarantee shop spawn.");
                 return;
             }
 
@@ -50,27 +80,18 @@ namespace RepoDink.Patches
                 return;
             }
 
-            List<ItemVolume> upgradeVolumes = new List<ItemVolume>();
-            for (int i = 0; i < shop.itemVolumes.Count; i++)
-            {
-                ItemVolume vol = shop.itemVolumes[i];
-                if (vol != null && vol.itemVolume == SemiFunc.itemVolume.upgrade)
-                {
-                    upgradeVolumes.Add(vol);
-                }
-            }
-
-            if (upgradeVolumes.Count == 0)
+            List<ItemVolume> matchingVolumes = CollectMatchingVolumes(shop.itemVolumes, DinkUpgradeManager.DinkItem.itemVolume);
+            if (matchingVolumes.Count == 0)
             {
                 return;
             }
 
-            int reserveCount = Mathf.Clamp(DinkConfig.GuaranteedShopCount.Value, 1, upgradeVolumes.Count);
+            int reserveCount = Mathf.Clamp(DinkConfig.GuaranteedShopCount.Value, 1, matchingVolumes.Count);
             __state = new List<ItemVolume>(reserveCount);
 
             for (int i = 0; i < reserveCount; i++)
             {
-                ItemVolume vol = upgradeVolumes[i];
+                ItemVolume vol = matchingVolumes[i];
                 __state.Add(vol);
                 shop.itemVolumes.Remove(vol);
             }
@@ -80,7 +101,7 @@ namespace RepoDink.Patches
         [HarmonyPostfix]
         private static void ShopPopulateItemVolumesPostfix(PunManager __instance, List<ItemVolume> __state)
         {
-            if (__state == null || __state.Count == 0 ||
+            if (!SemiFunc.IsMasterClientOrSingleplayer() ||
                 ShopManager.instance == null ||
                 DinkUpgradeManager.DinkItem == null)
             {
@@ -88,44 +109,125 @@ namespace RepoDink.Patches
             }
 
             ShopManager shop = ShopManager.instance;
-            List<Item> singleItemList = new List<Item> { DinkUpgradeManager.DinkItem };
 
-            for (int i = 0; i < __state.Count; i++)
+            if (__state != null && __state.Count > 0)
             {
-                ItemVolume vol = __state[i];
-                if (vol == null)
+                for (int i = 0; i < __state.Count; i++)
+                {
+                    ItemVolume vol = __state[i];
+                    if (vol == null)
+                    {
+                        continue;
+                    }
+
+                    if (shop.itemVolumes != null && !shop.itemVolumes.Contains(vol))
+                    {
+                        shop.itemVolumes.Add(vol);
+                    }
+
+                    SpawnDinkInVolume(__instance, vol);
+                }
+
+                DinkPlugin.Log?.LogInfo($"Guaranteed {__state.Count}x '{DinkUpgradeManager.DinkItem.itemName}' in the shop.");
+                return;
+            }
+
+            // Fallback if shop.itemVolumes was populated inside ShopPopulateItemVolumes
+            ItemAttributes[] existingItems = Object.FindObjectsOfType<ItemAttributes>();
+            for (int i = 0; i < existingItems.Length; i++)
+            {
+                if (existingItems[i] != null && existingItems[i].item == DinkUpgradeManager.DinkItem)
+                {
+                    return;
+                }
+            }
+
+            if (shop.itemVolumes == null || shop.itemVolumes.Count == 0)
+            {
+                DinkPlugin.Log?.LogWarning("ShopPopulateItemVolumesPostfix: ShopManager.itemVolumes is empty; could not spawn upgrade.");
+                return;
+            }
+
+            List<ItemVolume> fallbackVolumes = CollectMatchingVolumes(shop.itemVolumes, DinkUpgradeManager.DinkItem.itemVolume, preferEmpty: true);
+            if (fallbackVolumes.Count == 0)
+            {
+                DinkPlugin.Log?.LogWarning("ShopPopulateItemVolumesPostfix: No matching ItemVolume found in ShopManager.itemVolumes.");
+                return;
+            }
+
+            int spawnTarget = Mathf.Clamp(DinkConfig.GuaranteedShopCount.Value, 1, fallbackVolumes.Count);
+            for (int i = 0; i < spawnTarget; i++)
+            {
+                SpawnDinkInVolume(__instance, fallbackVolumes[i]);
+            }
+
+            DinkPlugin.Log?.LogInfo($"Fallback-guaranteed {spawnTarget}x '{DinkUpgradeManager.DinkItem.itemName}' in the shop.");
+        }
+
+        private static List<ItemVolume> CollectMatchingVolumes(
+            List<ItemVolume> allVolumes,
+            SemiFunc.itemVolume targetVolume,
+            bool preferEmpty = false)
+        {
+            List<ItemVolume> matches = new List<ItemVolume>();
+
+            for (int i = 0; i < allVolumes.Count; i++)
+            {
+                ItemVolume vol = allVolumes[i];
+                if (vol == null || vol.itemVolume != targetVolume)
                 {
                     continue;
                 }
 
-                if (!shop.itemVolumes.Contains(vol))
+                if (!preferEmpty || vol.itemAttributes == null)
                 {
-                    shop.itemVolumes.Add(vol);
+                    matches.Add(vol);
                 }
+            }
 
-                int spawnCount = 0;
-                bool spawned = __instance.SpawnShopItem(vol, singleItemList, ref spawnCount, false);
-                if (!spawned)
+            if (matches.Count == 0 && targetVolume != SemiFunc.itemVolume.upgrade)
+            {
+                for (int i = 0; i < allVolumes.Count; i++)
                 {
-                    DinkPlugin.Log?.LogWarning("ShopPopulateItemVolumesPostfix: SpawnShopItem returned false, falling back to REPOLib Items.SpawnItem.");
-                    GameObject spawnedObj = Items.SpawnItem(
-                        DinkUpgradeManager.DinkItem,
-                        vol.transform.position,
-                        vol.transform.rotation * DinkUpgradeManager.DinkItem.spawnRotationOffset
-                    );
-
-                    if (spawnedObj != null)
+                    ItemVolume vol = allVolumes[i];
+                    if (vol != null && vol.itemVolume == SemiFunc.itemVolume.upgrade && (!preferEmpty || vol.itemAttributes == null))
                     {
-                        ItemAttributes attrs = spawnedObj.GetComponent<ItemAttributes>();
-                        if (attrs != null)
-                        {
-                            attrs.shopItem = true;
-                        }
+                        matches.Add(vol);
                     }
                 }
             }
 
-            DinkPlugin.Log?.LogInfo($"Guaranteed {__state.Count}x '{DinkUpgradeManager.DinkItem.itemName}' in the shop.");
+            if (matches.Count == 0 && preferEmpty)
+            {
+                return CollectMatchingVolumes(allVolumes, targetVolume, preferEmpty: false);
+            }
+
+            return matches;
+        }
+
+        private static void SpawnDinkInVolume(PunManager punManager, ItemVolume vol)
+        {
+            List<Item> singleItemList = new List<Item> { DinkUpgradeManager.DinkItem };
+            int spawnCount = 0;
+            bool spawned = punManager.SpawnShopItem(vol, singleItemList, ref spawnCount, false);
+            if (!spawned)
+            {
+                DinkPlugin.Log?.LogWarning("SpawnDinkInVolume: SpawnShopItem returned false, falling back to REPOLib Items.SpawnItem.");
+                GameObject spawnedObj = Items.SpawnItem(
+                    DinkUpgradeManager.DinkItem,
+                    vol.transform.position,
+                    vol.transform.rotation * DinkUpgradeManager.DinkItem.spawnRotationOffset
+                );
+
+                if (spawnedObj != null)
+                {
+                    ItemAttributes attrs = spawnedObj.GetComponent<ItemAttributes>();
+                    if (attrs != null)
+                    {
+                        attrs.shopItem = true;
+                    }
+                }
+            }
         }
     }
 }

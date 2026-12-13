@@ -21,7 +21,7 @@ namespace RepoDink
 
         public static void EnsureRegistered(StatsManager statsManager)
         {
-            if (statsManager == null)
+            if (statsManager == null || statsManager.itemDictionary == null || statsManager.itemDictionary.Count == 0)
             {
                 return;
             }
@@ -35,7 +35,9 @@ namespace RepoDink
             Item templateItem = FindTemplateUpgradeItem(statsManager);
             if (templateItem == null || templateItem.prefab == null || templateItem.prefab.Prefab == null)
             {
-                DinkPlugin.Log?.LogError("DinkUpgradeManager: Could not find a vanilla player upgrade template in StatsManager.itemDictionary.");
+                DinkPlugin.Log?.LogError(
+                    $"DinkUpgradeManager: Could not find a vanilla upgrade template in StatsManager.itemDictionary (count={statsManager.itemDictionary.Count})."
+                );
                 return;
             }
 
@@ -57,7 +59,19 @@ namespace RepoDink
             }
 
             StripVanillaUpgradeTriggers(prefabClone);
-            prefabClone.AddComponent<DinkUpgradeTrigger>();
+
+            ItemUpgrade itemUpgrade = prefabClone.GetComponentInChildren<ItemUpgrade>(true);
+            if (itemUpgrade == null)
+            {
+                DinkPlugin.Log?.LogError($"DinkUpgradeManager: Cloned template '{templateItem.name}' has no ItemUpgrade component.");
+                UnityEngine.Object.DestroyImmediate(prefabClone);
+                return;
+            }
+
+            if (itemUpgrade.gameObject.GetComponent<DinkUpgradeTrigger>() == null)
+            {
+                itemUpgrade.gameObject.AddComponent<DinkUpgradeTrigger>();
+            }
 
             ColorPresets colorPreset = ScriptableObject.CreateInstance<ColorPresets>();
             colorPreset.name = "ColorPreset_DinkUpgrade";
@@ -99,7 +113,6 @@ namespace RepoDink
             attrs.hasIcon = false;
             attrs.icon = null;
 
-            ItemUpgrade itemUpgrade = prefabClone.GetComponent<ItemUpgrade>();
             itemUpgrade.upgradeEvent = new UnityEvent();
             itemUpgrade.colorPreset = colorPreset;
             itemUpgrade.beamColor = colorPreset.colorMain;
@@ -120,16 +133,15 @@ namespace RepoDink
             _initialized = true;
 
             EnsureUpgradeInfo(statsManager);
-            SyncDictionaryFromStatsManager();
 
             DinkPlugin.Log?.LogInfo(
-                $"Registered upgrade '{customItem.itemName}' (ID: {UpgradeId}, Value: {priceValue.valueMin}-{priceValue.valueMax}, Prefab: {prefabRef.ResourcePath})."
+                $"Registered upgrade '{customItem.itemName}' (ID: {UpgradeId}, Type: {customItem.itemType}, Volume: {customItem.itemVolume}, Value: {priceValue.valueMin}-{priceValue.valueMax}, Prefab: {prefabRef.ResourcePath})."
             );
         }
 
-        private static void EnsureUpgradeInfo(StatsManager statsManager)
+        public static void EnsureUpgradeInfo(StatsManager statsManager)
         {
-            if (statsManager.upgradesInfo == null)
+            if (statsManager == null || statsManager.upgradesInfo == null)
             {
                 return;
             }
@@ -159,20 +171,24 @@ namespace RepoDink
                     continue;
                 }
 
-                GameObject go = item.prefab.Prefab;
-                ItemUpgrade upgrade = go.GetComponent<ItemUpgrade>();
-                if (upgrade == null || !upgrade.isPlayerUpgrade)
+                if (item.itemType != SemiFunc.itemType.item_upgrade &&
+                    item.itemType != SemiFunc.itemType.player_upgrade)
                 {
                     continue;
                 }
 
-                if (go.GetComponent<ItemAttributes>() == null || go.GetComponent<ItemToggle>() == null)
+                GameObject go = item.prefab.Prefab;
+                if (go.GetComponent<ItemAttributes>() == null ||
+                    go.GetComponentInChildren<ItemUpgrade>(true) == null ||
+                    go.GetComponentInChildren<ItemToggle>(true) == null)
                 {
                     continue;
                 }
 
                 if (item.name.IndexOf("Sprint", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    item.name.IndexOf("Health", StringComparison.OrdinalIgnoreCase) >= 0)
+                    item.name.IndexOf("Health", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    item.name.IndexOf("Speed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    item.name.IndexOf("Strength", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     return item;
                 }
@@ -188,7 +204,7 @@ namespace RepoDink
 
         private static void StripVanillaUpgradeTriggers(GameObject prefabClone)
         {
-            MonoBehaviour[] behaviours = prefabClone.GetComponents<MonoBehaviour>();
+            MonoBehaviour[] behaviours = prefabClone.GetComponentsInChildren<MonoBehaviour>(true);
             foreach (MonoBehaviour comp in behaviours)
             {
                 if (comp == null)
@@ -209,8 +225,6 @@ namespace RepoDink
         private static void CustomizeCanisterVisuals(GameObject prefabClone, ColorPresets colorPreset)
         {
             MeshRenderer[] renderers = prefabClone.GetComponentsInChildren<MeshRenderer>(true);
-            Bounds combinedBounds = new Bounds(prefabClone.transform.position, Vector3.zero);
-            bool hasBounds = false;
             Material baseMat = null;
 
             foreach (MeshRenderer mr in renderers)
@@ -218,16 +232,6 @@ namespace RepoDink
                 if (mr == null)
                 {
                     continue;
-                }
-
-                if (!hasBounds)
-                {
-                    combinedBounds = mr.bounds;
-                    hasBounds = true;
-                }
-                else
-                {
-                    combinedBounds.Encapsulate(mr.bounds);
                 }
 
                 Material[] mats = mr.materials;
@@ -248,8 +252,43 @@ namespace RepoDink
                 }
             }
 
+            Bounds localBounds = default;
+            bool hasBounds = false;
+            MeshFilter[] meshFilters = prefabClone.GetComponentsInChildren<MeshFilter>(true);
+            foreach (MeshFilter mf in meshFilters)
+            {
+                if (mf == null || mf.sharedMesh == null)
+                {
+                    continue;
+                }
+
+                Bounds meshBounds = mf.sharedMesh.bounds;
+                Vector3 c = meshBounds.center;
+                Vector3 e = meshBounds.extents;
+                for (int sx = -1; sx <= 1; sx += 2)
+                {
+                    for (int sy = -1; sy <= 1; sy += 2)
+                    {
+                        for (int sz = -1; sz <= 1; sz += 2)
+                        {
+                            Vector3 cornerWorld = mf.transform.TransformPoint(c + new Vector3(e.x * sx, e.y * sy, e.z * sz));
+                            Vector3 cornerLocal = prefabClone.transform.InverseTransformPoint(cornerWorld);
+                            if (!hasBounds)
+                            {
+                                localBounds = new Bounds(cornerLocal, Vector3.zero);
+                                hasBounds = true;
+                            }
+                            else
+                            {
+                                localBounds.Encapsulate(cornerLocal);
+                            }
+                        }
+                    }
+                }
+            }
+
             Vector3 localTop = hasBounds
-                ? prefabClone.transform.InverseTransformPoint(new Vector3(combinedBounds.center.x, combinedBounds.max.y, combinedBounds.center.z))
+                ? new Vector3(localBounds.center.x, localBounds.max.y, localBounds.center.z)
                 : new Vector3(0f, 0.22f, 0f);
 
             GameObject topper = new GameObject("DinkCanisterTopper");

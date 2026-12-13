@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3 - Shop Registration & Spawning Fix
+- Fixed the **Dink Length Upgrade** not appearing in the shop: moved registration from the editor-only `StatsManager.LoadItemsFromFolder` to runtime `StatsManager.Start` and `StatsManager.RunStartStats` (running before REPOLib's `RunStartStatsPatch`), with a fallback check in `PunManager.ShopPopulateItemVolumes`.
+- Hardened template lookup (`item_upgrade`/`player_upgrade` + child `ItemUpgrade`/`ItemToggle`), canister topper mesh-bounds positioning, and shop `ItemVolume` matching/fallback spawning.
+
 ## 1.0.2 - LateJoin+ Sync Compatibility
 - Fixed late-joining client dictionary synchronization by re-binding `DinkUpgrade.PlayerDictionary` to `StatsManager.dictionaryOfDictionaries["playerUpgradeDinkLength"]` after `PunManager.ReceiveSyncData` (ensuring LateJoin+ `StatsSync` resyncs and LateJoin+ Admin Panel sliders stay fully in sync for late joiners).
 
