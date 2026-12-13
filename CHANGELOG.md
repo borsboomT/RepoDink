@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.1 - Storefront Icon Fix
+- Replaced the Thunderstore package icon with a clean SFW stylized upgrade canister icon.
+
 ## 1.0.0 - Initial Release
 - Added a procedural, physics-simulated articulated 3D dink to all players (plus optional main menu preview) with Verlet chain ground-dragging physics and optional floor-drag dust particles.
 - Added the **Dink Length Upgrade** shop item (via REPOLib), guaranteed to appear in every shop visit.
