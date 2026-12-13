@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.2 - LateJoin+ Sync Compatibility
+- Fixed late-joining client dictionary synchronization by re-binding `DinkUpgrade.PlayerDictionary` to `StatsManager.dictionaryOfDictionaries["playerUpgradeDinkLength"]` after `PunManager.ReceiveSyncData` (ensuring LateJoin+ `StatsSync` resyncs and LateJoin+ Admin Panel sliders stay fully in sync for late joiners).
+
 ## 1.0.1 - Storefront Icon Fix
 - Replaced the Thunderstore package icon with a clean SFW stylized upgrade canister icon.
 

@@ -10,6 +10,7 @@ namespace RepoDink
     public static class DinkUpgradeManager
     {
         public const string UpgradeId = "DinkLength";
+        public const string StatsDictionaryKey = "playerUpgrade" + UpgradeId;
         public const string ItemAssetName = "Item Upgrade Dink Length";
 
         public static Item DinkItem { get; private set; }
@@ -119,6 +120,7 @@ namespace RepoDink
             _initialized = true;
 
             EnsureUpgradeInfo(statsManager);
+            SyncDictionaryFromStatsManager();
 
             DinkPlugin.Log?.LogInfo(
                 $"Registered upgrade '{customItem.itemName}' (ID: {UpgradeId}, Value: {priceValue.valueMin}-{priceValue.valueMax}, Prefab: {prefabRef.ResourcePath})."
@@ -375,6 +377,38 @@ namespace RepoDink
             }
         }
 
+        public static void SyncDictionaryFromStatsManager()
+        {
+            StatsManager stats = StatsManager.instance;
+            if (stats == null)
+            {
+                return;
+            }
+
+            if (!_initialized)
+            {
+                EnsureRegistered(stats);
+            }
+
+            if (DinkUpgrade == null || stats.dictionaryOfDictionaries == null)
+            {
+                return;
+            }
+
+            if (stats.dictionaryOfDictionaries.TryGetValue(StatsDictionaryKey, out Dictionary<string, int> syncedDict) &&
+                syncedDict != null)
+            {
+                if (!ReferenceEquals(DinkUpgrade.PlayerDictionary, syncedDict))
+                {
+                    DinkUpgrade.PlayerDictionary = syncedDict;
+                }
+            }
+            else if (DinkUpgrade.PlayerDictionary != null)
+            {
+                stats.dictionaryOfDictionaries[StatsDictionaryKey] = DinkUpgrade.PlayerDictionary;
+            }
+        }
+
         public static int GetDinkLevel(PlayerAvatar player)
         {
             if (player == null || string.IsNullOrEmpty(player.steamID))
@@ -382,14 +416,21 @@ namespace RepoDink
                 return 0;
             }
 
+            StatsManager stats = StatsManager.instance;
+            if (stats != null && stats.dictionaryOfDictionaries != null && DinkUpgrade != null &&
+                stats.dictionaryOfDictionaries.TryGetValue(StatsDictionaryKey, out Dictionary<string, int> syncedDict) &&
+                syncedDict != null && !ReferenceEquals(DinkUpgrade.PlayerDictionary, syncedDict))
+            {
+                SyncDictionaryFromStatsManager();
+            }
+
             if (DinkUpgrade != null)
             {
                 return Mathf.Max(0, DinkUpgrade.GetLevel(player));
             }
 
-            StatsManager stats = StatsManager.instance;
             if (stats != null && stats.dictionaryOfDictionaries != null &&
-                stats.dictionaryOfDictionaries.TryGetValue("playerUpgrade" + UpgradeId, out Dictionary<string, int> dict) &&
+                stats.dictionaryOfDictionaries.TryGetValue(StatsDictionaryKey, out Dictionary<string, int> dict) &&
                 dict != null &&
                 dict.TryGetValue(player.steamID, out int level))
             {

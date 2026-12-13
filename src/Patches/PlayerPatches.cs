@@ -107,6 +107,7 @@ namespace RepoDink.Patches
         [HarmonyPostfix]
         private static void ReceiveSyncDataPostfix()
         {
+            DinkUpgradeManager.SyncDictionaryFromStatsManager();
             DinkUpgradeManager.RefreshAllPlayerVisuals();
         }
     }
