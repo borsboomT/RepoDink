@@ -9,10 +9,37 @@ namespace RepoDink
         public static int PreviewLevel { get; set; }
         public static bool PreviewSelfOpacity { get; set; }
 
-        private const int WindowId = 482913;
         private const float WindowWidth = 340f;
         private const float WindowHeight = 620f;
         private const int SvTexSize = 128;
+
+        private static readonly string[] CursorBitmap =
+        {
+            "#...................",
+            "##..................",
+            "#W#.................",
+            "#WW#................",
+            "#WWW#...............",
+            "#WWWW#..............",
+            "#WWWWW#.............",
+            "#WWWWWW#............",
+            "#WWWWWWW#...........",
+            "#WWWWWWWW#..........",
+            "#WWWWWWWWW#.........",
+            "#WWWWWWWWWW#........",
+            "#WWWWWWW#####.......",
+            "#WWWWWW#............",
+            "#WWW#WW#............",
+            "#WW#.#WW#...........",
+            "#W#..#WW#...........",
+            "##....#WW#..........",
+            "#.....#WW#..........",
+            ".......#WW#.........",
+            ".......###..........",
+            "....................",
+            "....................",
+            "...................."
+        };
 
         private static readonly string[] SwatchHexes =
         {
@@ -46,6 +73,8 @@ namespace RepoDink
         private float _svGeneratedHue = -1f;
         private bool _draggingSv;
         private bool _draggingHue;
+        private bool _draggingWindow;
+        private Vector2 _dragGrabOffset;
 
         private Texture2D _svTexture;
         private Texture2D _hueTexture;
@@ -53,10 +82,12 @@ namespace RepoDink
         private Texture2D _panelTex;
         private Texture2D _swatchTex;
         private Texture2D _whiteTex;
+        private Texture2D _cursorTex;
         private Texture2D[] _quickSwatchTexes;
 
         private bool _stylesReady;
         private GUIStyle _windowStyle;
+        private GUIStyle _titleStyle;
         private GUIStyle _sectionStyle;
         private GUIStyle _labelStyle;
         private GUIStyle _smallLabelStyle;
@@ -86,6 +117,7 @@ namespace RepoDink
             DestroyTex(ref _panelTex);
             DestroyTex(ref _swatchTex);
             DestroyTex(ref _whiteTex);
+            DestroyTex(ref _cursorTex);
 
             if (_quickSwatchTexes != null)
             {
@@ -124,6 +156,7 @@ namespace RepoDink
             if (_isOpen)
             {
                 SemiFunc.CursorUnlock(0.15f);
+                MenuCursor.instance?.Show();
             }
         }
 
@@ -138,6 +171,7 @@ namespace RepoDink
             _isOpen = false;
             _draggingSv = false;
             _draggingHue = false;
+            _draggingWindow = false;
             DinkPlugin.Instance?.Config.Save();
             DinkCosmeticSync.BroadcastLocalSettings(requestOthers: false);
         }
@@ -159,6 +193,7 @@ namespace RepoDink
 
         private void OnGUI()
         {
+            GUI.depth = -1000;
             EnsureTextures();
             EnsureStyles();
 
@@ -170,25 +205,85 @@ namespace RepoDink
                 _windowInitialized = true;
             }
 
+            Rect floatingBtnRect = default;
+            bool showFloatingButton = false;
+
             if (!_isOpen)
             {
                 if (IsMenuOrPreviewActive())
                 {
+                    showFloatingButton = true;
                     float btnW = 175f;
                     float btnH = 30f;
-                    Rect btnRect = new Rect(Screen.width - btnW - 18f, 18f, btnW, btnH);
-                    if (GUI.Button(btnRect, $"Dink Customizer ({DinkConfig.CustomizerHotkey.Value})", _activeButtonStyle))
+                    floatingBtnRect = new Rect(Screen.width - btnW - 18f, 18f, btnW, btnH);
+                    if (GUI.Button(floatingBtnRect, $"Dink Customizer ({DinkConfig.CustomizerHotkey.Value})", _activeButtonStyle))
                     {
                         OpenWindow();
                     }
                 }
+            }
+            else
+            {
+                _windowRect.x = Mathf.Clamp(_windowRect.x, 0f, Mathf.Max(0f, Screen.width - _windowRect.width));
+                _windowRect.y = Mathf.Clamp(_windowRect.y, 0f, Mathf.Max(0f, Screen.height - _windowRect.height));
+
+                Rect titleBarRect = new Rect(_windowRect.x, _windowRect.y, _windowRect.width, 30f);
+                HandleWindowDrag(titleBarRect);
+
+                GUI.Box(_windowRect, GUIContent.none, _windowStyle);
+
+                Rect innerRect = new Rect(_windowRect.x + 10f, _windowRect.y + 8f, _windowRect.width - 20f, _windowRect.height - 16f);
+                GUILayout.BeginArea(innerRect);
+                GUILayout.Label("Dink Customizer", _titleStyle);
+                DrawWindowContents();
+                GUILayout.EndArea();
+            }
+
+            DrawCursorOverlay(showFloatingButton, floatingBtnRect);
+        }
+
+        private void HandleWindowDrag(Rect titleBarRect)
+        {
+            Event e = Event.current;
+            if (e == null)
+            {
                 return;
             }
 
-            _windowRect.x = Mathf.Clamp(_windowRect.x, 0f, Mathf.Max(0f, Screen.width - _windowRect.width));
-            _windowRect.y = Mathf.Clamp(_windowRect.y, 0f, Mathf.Max(0f, Screen.height - _windowRect.height));
+            if (e.type == EventType.MouseDown && e.button == 0 && titleBarRect.Contains(e.mousePosition))
+            {
+                _draggingWindow = true;
+                _dragGrabOffset = e.mousePosition - new Vector2(_windowRect.x, _windowRect.y);
+                e.Use();
+            }
+            else if (e.type == EventType.MouseUp && e.button == 0)
+            {
+                _draggingWindow = false;
+            }
+            else if (_draggingWindow && e.type == EventType.MouseDrag)
+            {
+                _windowRect.x = Mathf.Clamp(e.mousePosition.x - _dragGrabOffset.x, 0f, Mathf.Max(0f, Screen.width - _windowRect.width));
+                _windowRect.y = Mathf.Clamp(e.mousePosition.y - _dragGrabOffset.y, 0f, Mathf.Max(0f, Screen.height - _windowRect.height));
+                e.Use();
+            }
+        }
 
-            _windowRect = GUI.Window(WindowId, _windowRect, DrawWindow, "Dink Customizer", _windowStyle);
+        private void DrawCursorOverlay(bool showFloatingButton, Rect floatingBtnRect)
+        {
+            Event e = Event.current;
+            if (e == null || e.type != EventType.Repaint || _cursorTex == null || Cursor.visible)
+            {
+                return;
+            }
+
+            Vector2 mousePos = e.mousePosition;
+            bool overOpenPanel = _isOpen && (_windowRect.Contains(mousePos) || _draggingWindow || _draggingSv || _draggingHue || MenuCursor.instance == null);
+            bool overFloatingBtn = !_isOpen && showFloatingButton && floatingBtnRect.Contains(mousePos);
+
+            if (overOpenPanel || overFloatingBtn)
+            {
+                GUI.DrawTexture(new Rect(mousePos.x, mousePos.y, _cursorTex.width, _cursorTex.height), _cursorTex);
+            }
         }
 
         private static bool IsMenuOrPreviewActive()
@@ -217,7 +312,7 @@ namespace RepoDink
             }
         }
 
-        private void DrawWindow(int id)
+        private void DrawWindowContents()
         {
             GUILayout.Space(4f);
             _scrollPos = GUILayout.BeginScrollView(_scrollPos, GUILayout.ExpandHeight(true));
@@ -244,8 +339,6 @@ namespace RepoDink
                 CloseWindow();
             }
             GUILayout.EndHorizontal();
-
-            GUI.DragWindow(new Rect(0f, 0f, _windowRect.width, 26f));
         }
 
         private void DrawPreviewControlsSection()
@@ -619,7 +712,7 @@ namespace RepoDink
         {
             if (_bgTex == null)
             {
-                _bgTex = MakeSolidTexture(new Color(0.08f, 0.07f, 0.14f, 0.95f));
+                _bgTex = MakeSolidTexture(new Color(0.08f, 0.07f, 0.14f, 0.98f));
             }
 
             if (_panelTex == null)
@@ -658,6 +751,38 @@ namespace RepoDink
                     _quickSwatchTexes[i] = MakeSolidTexture(SwatchColors[i]);
                 }
             }
+
+            if (_cursorTex == null)
+            {
+                _cursorTex = BuildCursorTexture();
+            }
+        }
+
+        private static Texture2D BuildCursorTexture()
+        {
+            int h = CursorBitmap.Length;
+            int w = CursorBitmap[0].Length;
+            Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            tex.filterMode = FilterMode.Point;
+            tex.wrapMode = TextureWrapMode.Clamp;
+
+            Color clear = new Color(0f, 0f, 0f, 0f);
+            Color outline = new Color(0.05f, 0.05f, 0.08f, 1f);
+            Color fill = Color.white;
+
+            for (int row = 0; row < h; row++)
+            {
+                string line = CursorBitmap[row];
+                int y = h - 1 - row;
+                for (int x = 0; x < w; x++)
+                {
+                    char ch = line[x];
+                    tex.SetPixel(x, y, ch == '#' ? outline : (ch == 'W' ? fill : clear));
+                }
+            }
+
+            tex.Apply();
+            return tex;
         }
 
         private static Texture2D MakeSolidTexture(Color color)
@@ -688,12 +813,14 @@ namespace RepoDink
 
             _stylesReady = true;
 
-            _windowStyle = new GUIStyle(GUI.skin.window);
+            _windowStyle = new GUIStyle(GUI.skin.box);
             _windowStyle.normal.background = _bgTex;
-            _windowStyle.onNormal.background = _bgTex;
-            _windowStyle.normal.textColor = new Color(1f, 0.85f, 0.92f, 1f);
-            _windowStyle.fontStyle = FontStyle.Bold;
-            _windowStyle.padding = new RectOffset(10, 10, 24, 10);
+
+            _titleStyle = new GUIStyle(GUI.skin.label);
+            _titleStyle.fontSize = 14;
+            _titleStyle.fontStyle = FontStyle.Bold;
+            _titleStyle.alignment = TextAnchor.MiddleCenter;
+            _titleStyle.normal.textColor = new Color(1f, 0.85f, 0.92f, 1f);
 
             _sectionStyle = new GUIStyle(GUI.skin.box);
             _sectionStyle.normal.background = _panelTex;

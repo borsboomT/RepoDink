@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.6 - Customizer Cursor Overlay Fix
+- Replaced `GUI.Window` with a draggable `GUI.Box` + `GUILayout.BeginArea` panel and rendered a crisp software cursor overlay on top of the F7 **Dink Customizer** window and floating button so the mouse never disappears underneath the UI.
+
 ## 1.0.5 - Exact Lower-Front Anchor, Live Customizer UI, Per-Player Cosmetics & Self Opacity
 - Overhauled anchor placement to resolve the player's actual `BodyBottomMesh` bounds in torso-local space (`_worldRigRoot` at pure `(1, 1, 1)` scene-root scale), keeping the dink anchored cleanly on the lower-front center of every character and menu preview.
 - Added the live **Dink Customizer** UI (`F7` hotkey or button in Cosmetics / Pause / Lobby / Main Menu) featuring an interactive 2D HSV color picker, quick swatches, shaft/tip tabs, live X/Y/Z anchor sliders, 3D model rotation buttons, and a preview upgrade length slider.
