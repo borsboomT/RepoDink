@@ -73,6 +73,11 @@ namespace RepoDink.Patches
 
             PlayerDinkVisual visual = __instance.gameObject.AddComponent<PlayerDinkVisual>();
             visual.Setup(__instance);
+
+            if (__instance.playerAvatar != null && __instance.playerAvatar.isLocal)
+            {
+                DinkCosmeticSync.BroadcastLocalSettings(requestOthers: true);
+            }
         }
 
         [HarmonyPatch(typeof(PlayerController), nameof(PlayerController.FixedUpdate))]
@@ -109,6 +114,7 @@ namespace RepoDink.Patches
         {
             DinkUpgradeManager.SyncDictionaryFromStatsManager();
             DinkUpgradeManager.RefreshAllPlayerVisuals();
+            DinkCosmeticSync.BroadcastLocalSettings(requestOthers: true);
         }
     }
 }

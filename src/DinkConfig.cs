@@ -1,4 +1,5 @@
 using BepInEx.Configuration;
+using UnityEngine;
 
 namespace RepoDink
 {
@@ -32,11 +33,16 @@ namespace RepoDink
         public static ConfigEntry<string> CustomShaftColorHex { get; private set; }
         public static ConfigEntry<string> CustomTipColorHex { get; private set; }
         public static ConfigEntry<bool> VisibleInFirstPerson { get; private set; }
+        public static ConfigEntry<float> SelfOpacity { get; private set; }
         public static ConfigEntry<bool> ShowOnMenuAvatar { get; private set; }
         public static ConfigEntry<bool> EnableDragDust { get; private set; }
         public static ConfigEntry<float> AnchorOffsetX { get; private set; }
         public static ConfigEntry<float> AnchorOffsetY { get; private set; }
         public static ConfigEntry<float> AnchorOffsetZ { get; private set; }
+
+        // Customizer UI
+        public static ConfigEntry<KeyCode> CustomizerHotkey { get; private set; }
+        public static ConfigEntry<bool> AutoTintTip { get; private set; }
 
         public static void Bind(ConfigFile config)
         {
@@ -185,6 +191,16 @@ namespace RepoDink
                 "Whether the local player can see their own dink when looking down."
             );
 
+            SelfOpacity = config.Bind(
+                "Visuals & Physics",
+                "SelfOpacity",
+                1.0f,
+                new ConfigDescription(
+                    "Opacity of your own dink from your POV (0.0 = invisible to you, 1.0 = fully visible). Other players always see it at 100%.",
+                    new AcceptableValueRange<float>(0.0f, 1.0f)
+                )
+            );
+
             ShowOnMenuAvatar = config.Bind(
                 "Visuals & Physics",
                 "ShowOnMenuAvatar",
@@ -205,7 +221,7 @@ namespace RepoDink
                 0.0f,
                 new ConfigDescription(
                     "Fine-tune horizontal (left/right) anchor offset in meters.",
-                    new AcceptableValueRange<float>(-1.0f, 1.0f)
+                    new AcceptableValueRange<float>(-0.5f, 0.5f)
                 )
             );
 
@@ -215,7 +231,7 @@ namespace RepoDink
                 0.0f,
                 new ConfigDescription(
                     "Fine-tune vertical anchor offset in meters.",
-                    new AcceptableValueRange<float>(-1.0f, 1.0f)
+                    new AcceptableValueRange<float>(-0.5f, 0.5f)
                 )
             );
 
@@ -225,8 +241,23 @@ namespace RepoDink
                 0.0f,
                 new ConfigDescription(
                     "Fine-tune forward anchor offset in meters.",
-                    new AcceptableValueRange<float>(-1.0f, 1.0f)
+                    new AcceptableValueRange<float>(-0.5f, 0.5f)
                 )
+            );
+
+            // Customizer UI
+            CustomizerHotkey = config.Bind(
+                "Customizer UI",
+                "CustomizerHotkey",
+                KeyCode.F7,
+                "Hotkey to toggle the live Dink Customizer window."
+            );
+
+            AutoTintTip = config.Bind(
+                "Customizer UI",
+                "AutoTintTip",
+                true,
+                "Automatically derive a complementary tip color when choosing a custom shaft color."
             );
         }
     }

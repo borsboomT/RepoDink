@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.5 - Exact Lower-Front Anchor, Live Customizer UI, Per-Player Cosmetics & Self Opacity
+- Overhauled anchor placement to resolve the player's actual `BodyBottomMesh` bounds in torso-local space (`_worldRigRoot` at pure `(1, 1, 1)` scene-root scale), keeping the dink anchored cleanly on the lower-front center of every character and menu preview.
+- Added the live **Dink Customizer** UI (`F7` hotkey or button in Cosmetics / Pause / Lobby / Main Menu) featuring an interactive 2D HSV color picker, quick swatches, shaft/tip tabs, live X/Y/Z anchor sliders, 3D model rotation buttons, and a preview upgrade length slider.
+- Added per-player networked cosmetic sync (`DinkCosmeticSync` via REPOLib `NetworkedEvent`) so each player's color and anchor position function as their own personal character cosmetic.
+- Added a local-only **Self Opacity** setting (`0%`–`100%`) so players can fade or hide their own dink from their own POV while remaining 100% visible to other players.
+
 ## 1.0.4 - Live Anchor Offsets & Player Color Matching Fix
 - Fixed `MatchPlayerColor` (and canister/material tinting) to target R.E.P.O.'s custom body shader properties (`_AlbedoColor` and `_FresnelColor`) and clone/read live `PlayerCosmetics.playerMaterials` so both in-game players and the menu avatar match accurately.
 - Fixed `AnchorOffsetY` / `AnchorOffsetZ` (and added `AnchorOffsetX`) so anchor offsets apply live every frame when adjusted in-game instead of only once at `Start()`.

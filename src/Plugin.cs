@@ -1,6 +1,7 @@
 using BepInEx;
 using BepInEx.Logging;
 using HarmonyLib;
+using UnityEngine;
 
 namespace RepoDink
 {
@@ -19,6 +20,12 @@ namespace RepoDink
             Log = Logger;
 
             DinkConfig.Bind(Config);
+            DinkCosmeticSync.Initialize();
+
+            GameObject uiHost = new GameObject("RepoDinkUIHost");
+            uiHost.hideFlags = HideFlags.HideAndDontSave;
+            DontDestroyOnLoad(uiHost);
+            uiHost.AddComponent<DinkCustomizerUI>();
 
             _harmony = new Harmony(MyPluginInfo.PLUGIN_GUID);
             _harmony.PatchAll();

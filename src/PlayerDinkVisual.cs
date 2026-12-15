@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 
 namespace RepoDink
 {
@@ -11,11 +13,18 @@ namespace RepoDink
         private const int NodeCount = 16;
 
         public PlayerAvatar Avatar => _avatar;
+        public bool IsMenuAvatar => _visuals != null && _visuals.isMenuAvatar;
 
         private PlayerAvatarVisuals _visuals;
         private PlayerAvatar _avatar;
-        private Transform _pelvisAnchor;
         private GameObject _worldRigRoot;
+
+        private Transform _bodyBottomTransform;
+        private Bounds _bodyLocalBounds;
+        private bool _hasBodyMeshBounds;
+        private Quaternion _bodyToVisualsRotOffset = Quaternion.identity;
+        private bool _hasBodyRotOffset;
+        private float _bodyResolveTimer;
 
         private Transform _leftBall;
         private Transform _rightBall;
@@ -31,6 +40,8 @@ namespace RepoDink
 
         private Material _shaftMat;
         private Material _tipMat;
+        private Material _shaftTransparentMat;
+        private Material _tipTransparentMat;
         private Material _dustMat;
         private ParticleSystem _dragDust;
         private bool _usingBodyMaterial;
@@ -42,13 +53,26 @@ namespace RepoDink
         private float _levelPollTimer;
         private float _colorRefreshTimer;
         private Vector3 _lastAnchorPos;
-        private Vector3 _lastAnchorOffset;
+        private Vector3 _lastAppliedOffset;
         private bool _setupDone;
 
         public void Setup(PlayerAvatarVisuals visuals)
         {
             if (_setupDone || visuals == null)
             {
+                return;
+            }
+
+            if (visuals.expressionAvatar)
+            {
+                Destroy(this);
+                return;
+            }
+
+            if (visuals.playerAvatarMenu != null &&
+                (visuals.playerAvatarMenu.expressionAvatar || visuals.playerAvatarMenu.iconMakerAvatar))
+            {
+                Destroy(this);
                 return;
             }
 
@@ -61,25 +85,20 @@ namespace RepoDink
                 return;
             }
 
-            Transform anchorParent = _visuals.legTwistTransform != null
-                ? _visuals.legTwistTransform
-                : (_visuals.animBotRoot != null
-                    ? _visuals.animBotRoot.transform
-                    : (_visuals.meshParent != null ? _visuals.meshParent.transform : _visuals.transform));
-
-            Vector3 localPelvis = ComputeLocalPelvisPosition(_visuals);
-            Vector3 worldPelvis = _visuals.transform.TransformPoint(localPelvis);
-
-            GameObject anchorObj = new GameObject("RepoDink_PelvisAnchor");
-            _pelvisAnchor = anchorObj.transform;
-            _pelvisAnchor.SetParent(anchorParent, false);
-            _pelvisAnchor.position = worldPelvis;
-            _pelvisAnchor.rotation = _visuals.transform.rotation;
+            TryResolveBodyBottomMesh();
 
             _worldRigRoot = new GameObject("RepoDink_WorldRig");
-            _worldRigRoot.transform.SetParent(_visuals.transform, false);
+            _worldRigRoot.transform.SetParent(null, false);
+            if (_visuals.gameObject.scene.IsValid())
+            {
+                SceneManager.MoveGameObjectToScene(_worldRigRoot, _visuals.gameObject.scene);
+            }
+            _worldRigRoot.transform.localScale = Vector3.one;
 
-            CreateMaterials();
+            PlayerDinkCosmeticData settings = DinkCosmeticSync.GetSettingsForPlayer(_avatar, _visuals.isMenuAvatar);
+            _lastAppliedOffset = new Vector3(settings.OffsetX, settings.OffsetY, settings.OffsetZ);
+
+            CreateMaterials(settings);
             BuildMeshes();
             BuildDragDust();
 
@@ -88,17 +107,19 @@ namespace RepoDink
             _groundHeights = new float[NodeCount];
             _groundedFlags = new bool[NodeCount];
 
-            _displayedLength = DinkConfig.BaseLength.Value;
-            _displayedRadius = DinkConfig.BaseRadius.Value;
-            _lastAnchorOffset = new Vector3(
-                DinkConfig.AnchorOffsetX.Value,
-                DinkConfig.AnchorOffsetY.Value,
-                DinkConfig.AnchorOffsetZ.Value
+            ComputeAnchorFrame(
+                settings,
+                out Vector3 initialAnchorPos,
+                out _,
+                out _,
+                out Vector3 initialForward,
+                out float scaleFactor
             );
 
-            Vector3 initialAnchorPos = GetEffectiveAnchorPos();
+            _displayedLength = DinkConfig.BaseLength.Value * scaleFactor;
+            _displayedRadius = DinkConfig.BaseRadius.Value * scaleFactor;
             _lastAnchorPos = initialAnchorPos;
-            ResetChain(initialAnchorPos, _pelvisAnchor.forward, _displayedLength);
+            ResetChain(initialAnchorPos, initialForward, _displayedLength);
 
             if (!ActiveVisuals.Contains(this))
             {
@@ -107,6 +128,7 @@ namespace RepoDink
 
             _setupDone = true;
             SyncLevelFromStats(animate: false);
+            ForceRefreshCosmetics();
         }
 
         private void OnDestroy()
@@ -118,11 +140,6 @@ namespace RepoDink
                 Destroy(_worldRigRoot);
             }
 
-            if (_pelvisAnchor != null)
-            {
-                Destroy(_pelvisAnchor.gameObject);
-            }
-
             if (_shaftMat != null)
             {
                 Destroy(_shaftMat);
@@ -131,6 +148,16 @@ namespace RepoDink
             if (_tipMat != null)
             {
                 Destroy(_tipMat);
+            }
+
+            if (_shaftTransparentMat != null)
+            {
+                Destroy(_shaftTransparentMat);
+            }
+
+            if (_tipTransparentMat != null)
+            {
+                Destroy(_tipTransparentMat);
             }
 
             if (_dustMat != null)
@@ -156,60 +183,261 @@ namespace RepoDink
             _currentLevel = clamped;
         }
 
-        private Vector3 ComputeLocalPelvisPosition(PlayerAvatarVisuals visuals)
+        public void ForceRefreshCosmetics()
         {
-            if (visuals.meshParent != null)
+            if (!_setupDone)
             {
-                Renderer[] renderers = visuals.meshParent.GetComponentsInChildren<Renderer>(true);
-                bool hasBounds = false;
-                Bounds localBounds = default;
+                return;
+            }
 
-                for (int i = 0; i < renderers.Length; i++)
+            PlayerDinkCosmeticData settings = DinkCosmeticSync.GetSettingsForPlayer(_avatar, _visuals.isMenuAvatar);
+            RefreshMaterialColors(settings);
+            ApplyOpacityAndMaterials(settings);
+        }
+
+        public static void ForceRefreshAllLocalVisuals()
+        {
+            for (int i = 0; i < ActiveVisuals.Count; i++)
+            {
+                PlayerDinkVisual visual = ActiveVisuals[i];
+                if (visual == null)
                 {
-                    Renderer r = renderers[i];
-                    if (r == null || r is ParticleSystemRenderer)
+                    continue;
+                }
+
+                if (visual.IsMenuAvatar || (visual.Avatar != null && visual.Avatar.isLocal))
+                {
+                    visual.ForceRefreshCosmetics();
+                }
+            }
+        }
+
+        private void TryResolveBodyBottomMesh()
+        {
+            if (_visuals == null)
+            {
+                return;
+            }
+
+            PlayerCosmetics cosmetics = _visuals.playerCosmetics;
+            if (cosmetics != null && cosmetics.cosmeticParents != null)
+            {
+                for (int i = 0; i < cosmetics.cosmeticParents.Count; i++)
+                {
+                    PlayerCosmetics.CosmeticParent cp = cosmetics.cosmeticParents[i];
+                    if (cp == null || cp.cosmeticType != SemiFunc.CosmeticType.BodyBottomMesh)
                     {
                         continue;
                     }
 
-                    Bounds wb = r.bounds;
-                    if (wb.size.sqrMagnitude < 0.0001f)
+                    if (TryExtractMeshFromList(cp.baseMeshes) || TryExtractMeshFromList(cp.baseMeshParents))
                     {
-                        continue;
-                    }
-
-                    Vector3 c = visuals.transform.InverseTransformPoint(wb.center);
-                    Vector3 e = wb.extents;
-                    Bounds b = new Bounds(c, e * 2f);
-
-                    if (!hasBounds)
-                    {
-                        localBounds = b;
-                        hasBounds = true;
-                    }
-                    else
-                    {
-                        localBounds.Encapsulate(b);
+                        return;
                     }
                 }
 
-                if (hasBounds)
+                for (int i = 0; i < cosmetics.cosmeticParents.Count; i++)
                 {
-                    float localY = localBounds.min.y + localBounds.size.y * 0.30f;
-                    float localZ = Mathf.Clamp(localBounds.size.z * 0.42f, 0.12f, 0.28f);
-                    return new Vector3(0f, localY, localZ);
+                    PlayerCosmetics.CosmeticParent cp = cosmetics.cosmeticParents[i];
+                    if (cp == null || cp.cosmeticType != SemiFunc.CosmeticType.BodyBottom || cp.parent == null)
+                    {
+                        continue;
+                    }
+
+                    if (TryExtractMeshFromTransform(cp.parent))
+                    {
+                        return;
+                    }
                 }
             }
 
-            return new Vector3(0f, 0.34f, 0.18f);
+            if (_visuals.meshParent != null)
+            {
+                MeshFilter[] filters = _visuals.meshParent.GetComponentsInChildren<MeshFilter>(true);
+                for (int i = 0; i < filters.Length; i++)
+                {
+                    MeshFilter mf = filters[i];
+                    if (mf == null || mf.sharedMesh == null)
+                    {
+                        continue;
+                    }
+
+                    if (IsBodyBottomName(mf.gameObject.name))
+                    {
+                        SetResolvedBodyMesh(mf.transform, mf.sharedMesh.bounds);
+                        return;
+                    }
+                }
+
+                SkinnedMeshRenderer[] skinned = _visuals.meshParent.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+                for (int i = 0; i < skinned.Length; i++)
+                {
+                    SkinnedMeshRenderer smr = skinned[i];
+                    if (smr == null || smr.sharedMesh == null)
+                    {
+                        continue;
+                    }
+
+                    if (IsBodyBottomName(smr.gameObject.name))
+                    {
+                        SetResolvedBodyMesh(smr.transform, smr.localBounds);
+                        return;
+                    }
+                }
+            }
         }
 
-        private Vector3 GetEffectiveAnchorPos()
+        private bool TryExtractMeshFromList(List<Transform> transforms)
         {
-            return _pelvisAnchor.position
-                + _pelvisAnchor.right * DinkConfig.AnchorOffsetX.Value
-                + _pelvisAnchor.up * DinkConfig.AnchorOffsetY.Value
-                + _pelvisAnchor.forward * DinkConfig.AnchorOffsetZ.Value;
+            if (transforms == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < transforms.Count; i++)
+            {
+                if (TryExtractMeshFromTransform(transforms[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryExtractMeshFromTransform(Transform root)
+        {
+            if (root == null)
+            {
+                return false;
+            }
+
+            MeshFilter mf = root.GetComponent<MeshFilter>() ?? root.GetComponentInChildren<MeshFilter>(true);
+            if (mf != null && mf.sharedMesh != null)
+            {
+                SetResolvedBodyMesh(mf.transform, mf.sharedMesh.bounds);
+                return true;
+            }
+
+            SkinnedMeshRenderer smr = root.GetComponent<SkinnedMeshRenderer>() ?? root.GetComponentInChildren<SkinnedMeshRenderer>(true);
+            if (smr != null && smr.sharedMesh != null)
+            {
+                SetResolvedBodyMesh(smr.transform, smr.localBounds);
+                return true;
+            }
+
+            return false;
+        }
+
+        private void SetResolvedBodyMesh(Transform meshTransform, Bounds localBounds)
+        {
+            _bodyBottomTransform = meshTransform;
+            _bodyLocalBounds = localBounds;
+            _hasBodyMeshBounds = true;
+            _bodyToVisualsRotOffset = Quaternion.Inverse(meshTransform.rotation) * _visuals.transform.rotation;
+            _hasBodyRotOffset = true;
+        }
+
+        private static bool IsBodyBottomName(string objName)
+        {
+            if (string.IsNullOrEmpty(objName))
+            {
+                return false;
+            }
+
+            if (objName.IndexOf("body_bot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objName.IndexOf("bodybottom", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objName.IndexOf("body bot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                objName.IndexOf("body_lower", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            return objName.IndexOf("body", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                   objName.IndexOf("top", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   objName.IndexOf("head", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   objName.IndexOf("arm", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   objName.IndexOf("leg", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   objName.IndexOf("eye", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   objName.IndexOf("grab", StringComparison.OrdinalIgnoreCase) < 0;
+        }
+
+        private void ComputeAnchorFrame(
+            PlayerDinkCosmeticData settings,
+            out Vector3 anchorPos,
+            out Vector3 basisRight,
+            out Vector3 basisUp,
+            out Vector3 basisForward,
+            out float scaleFactor)
+        {
+            scaleFactor = Mathf.Clamp(_visuals.transform.lossyScale.y, 0.25f, 3.0f);
+
+            if (_hasBodyMeshBounds && _bodyBottomTransform != null)
+            {
+                Quaternion bodyRot = _hasBodyRotOffset
+                    ? (_bodyBottomTransform.rotation * _bodyToVisualsRotOffset)
+                    : _visuals.transform.rotation;
+
+                basisRight = bodyRot * Vector3.right;
+                basisUp = bodyRot * Vector3.up;
+                basisForward = bodyRot * Vector3.forward;
+
+                Vector3 worldCenter = _bodyBottomTransform.TransformPoint(_bodyLocalBounds.center);
+                Vector3 c = _bodyLocalBounds.center;
+                Vector3 e = _bodyLocalBounds.extents;
+
+                float minRight = float.MaxValue;
+                float maxRight = float.MinValue;
+                float minUp = float.MaxValue;
+                float maxUp = float.MinValue;
+                float maxForward = float.MinValue;
+
+                for (int sx = -1; sx <= 1; sx += 2)
+                {
+                    for (int sy = -1; sy <= 1; sy += 2)
+                    {
+                        for (int sz = -1; sz <= 1; sz += 2)
+                        {
+                            Vector3 cornerLocal = c + new Vector3(e.x * sx, e.y * sy, e.z * sz);
+                            Vector3 rel = _bodyBottomTransform.TransformPoint(cornerLocal) - worldCenter;
+
+                            float r = Vector3.Dot(rel, basisRight);
+                            float u = Vector3.Dot(rel, basisUp);
+                            float f = Vector3.Dot(rel, basisForward);
+
+                            if (r < minRight) minRight = r;
+                            if (r > maxRight) maxRight = r;
+                            if (u < minUp) minUp = u;
+                            if (u > maxUp) maxUp = u;
+                            if (f > maxForward) maxForward = f;
+                        }
+                    }
+                }
+
+                Vector3 baseAnchor = worldCenter
+                    + basisRight * ((minRight + maxRight) * 0.5f)
+                    + basisUp * Mathf.Lerp(minUp, maxUp, 0.22f)
+                    + basisForward * (maxForward - 0.012f * scaleFactor);
+
+                anchorPos = baseAnchor
+                    + basisRight * (settings.OffsetX * scaleFactor)
+                    + basisUp * (settings.OffsetY * scaleFactor)
+                    + basisForward * (settings.OffsetZ * scaleFactor);
+                return;
+            }
+
+            basisRight = _visuals.transform.right;
+            basisUp = _visuals.transform.up;
+            basisForward = _visuals.transform.forward;
+
+            Vector3 fallbackBase = _visuals.transform.position
+                + basisUp * (0.34f * scaleFactor)
+                + basisForward * (0.16f * scaleFactor);
+
+            anchorPos = fallbackBase
+                + basisRight * (settings.OffsetX * scaleFactor)
+                + basisUp * (settings.OffsetY * scaleFactor)
+                + basisForward * (settings.OffsetZ * scaleFactor);
         }
 
         private PlayerMaterial FindTintablePlayerMaterial()
@@ -252,7 +480,7 @@ namespace RepoDink
             return tintableFallback ?? anyFallback;
         }
 
-        private void CreateMaterials()
+        private void CreateMaterials(PlayerDinkCosmeticData settings)
         {
             PlayerMaterial bodyPm = FindTintablePlayerMaterial();
             Material sourceMat = bodyPm != null ? bodyPm.material : null;
@@ -283,7 +511,7 @@ namespace RepoDink
             _shaftMat = sourceMat != null ? new Material(sourceMat) : new Material(fallbackShader);
             _tipMat = sourceMat != null ? new Material(sourceMat) : new Material(fallbackShader);
 
-            RefreshMaterialColors();
+            RefreshMaterialColors(settings);
         }
 
         private void TryUpgradeToBodyMaterial()
@@ -311,7 +539,7 @@ namespace RepoDink
                 for (int i = 0; i < _allRenderers.Length; i++)
                 {
                     MeshRenderer mr = _allRenderers[i];
-                    if (mr != null)
+                    if (mr != null && mr.sharedMaterial != _shaftTransparentMat && mr.sharedMaterial != _tipTransparentMat)
                     {
                         mr.sharedMaterial = mr == _tipRenderer ? _tipMat : _shaftMat;
                     }
@@ -329,12 +557,30 @@ namespace RepoDink
             }
         }
 
-        private void RefreshMaterialColors()
+        private void RefreshMaterialColors(PlayerDinkCosmeticData settings)
         {
             TryUpgradeToBodyMaterial();
-            GetConfiguredColors(out Color shaftColor, out Color tipColor);
+            GetConfiguredColors(settings, out Color shaftColor, out Color tipColor);
             ApplyColor(_shaftMat, shaftColor);
             ApplyColor(_tipMat, tipColor);
+
+            if (_shaftTransparentMat != null)
+            {
+                float alpha = _shaftTransparentMat.HasProperty("_Color")
+                    ? _shaftTransparentMat.GetColor("_Color").a
+                    : 1f;
+                shaftColor.a = alpha;
+                ApplyColor(_shaftTransparentMat, shaftColor);
+            }
+
+            if (_tipTransparentMat != null)
+            {
+                float alpha = _tipTransparentMat.HasProperty("_Color")
+                    ? _tipTransparentMat.GetColor("_Color").a
+                    : 1f;
+                tipColor.a = alpha;
+                ApplyColor(_tipTransparentMat, tipColor);
+            }
         }
 
         private bool TryReadPlayerBodyColor(out Color bodyColor)
@@ -383,9 +629,9 @@ namespace RepoDink
             return false;
         }
 
-        private void GetConfiguredColors(out Color shaftColor, out Color tipColor)
+        private void GetConfiguredColors(PlayerDinkCosmeticData settings, out Color shaftColor, out Color tipColor)
         {
-            switch (DinkConfig.ColorMode.Value)
+            switch (settings.ColorMode)
             {
                 case DinkColorMode.MatchPlayerColor:
                     if (!TryReadPlayerBodyColor(out Color main))
@@ -397,8 +643,8 @@ namespace RepoDink
                     return;
 
                 case DinkColorMode.CustomColor:
-                    shaftColor = ParseHexOrDefault(DinkConfig.CustomShaftColorHex.Value, new Color(0.91f, 0.70f, 0.60f, 1f));
-                    tipColor = ParseHexOrDefault(DinkConfig.CustomTipColorHex.Value, new Color(0.85f, 0.53f, 0.53f, 1f));
+                    shaftColor = ParseHexOrDefault(settings.ShaftColorHex, new Color(0.91f, 0.70f, 0.60f, 1f));
+                    tipColor = ParseHexOrDefault(settings.TipColorHex, new Color(0.85f, 0.53f, 0.53f, 1f));
                     return;
 
                 default:
@@ -432,7 +678,9 @@ namespace RepoDink
 
             if (mat.HasProperty("_FresnelColor"))
             {
-                mat.SetColor("_FresnelColor", Color.Lerp(color, Color.white, 0.25f));
+                Color fresnel = Color.Lerp(color, Color.white, 0.25f);
+                fresnel.a = color.a;
+                mat.SetColor("_FresnelColor", fresnel);
             }
 
             if (mat.HasProperty("_Color"))
@@ -448,6 +696,141 @@ namespace RepoDink
             if (mat.HasProperty("_EmissionColor"))
             {
                 mat.SetColor("_EmissionColor", Color.black);
+            }
+        }
+
+        private static Material CreateTransparentMaterial(Color color)
+        {
+            Shader std = Shader.Find("Standard");
+            if (std != null)
+            {
+                Material mat = new Material(std);
+                mat.SetFloat("_Mode", 3f);
+                mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                mat.SetInt("_ZWrite", 0);
+                mat.DisableKeyword("_ALPHATEST_ON");
+                mat.EnableKeyword("_ALPHABLEND_ON");
+                mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+                mat.renderQueue = 3000;
+                ApplyColor(mat, color);
+                return mat;
+            }
+
+            Shader urp = Shader.Find("Universal Render Pipeline/Lit");
+            if (urp != null)
+            {
+                Material mat = new Material(urp);
+                mat.SetFloat("_Surface", 1f);
+                mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                mat.SetInt("_ZWrite", 0);
+                mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                mat.renderQueue = 3000;
+                ApplyColor(mat, color);
+                return mat;
+            }
+
+            Material fallback = new Material(Shader.Find("Sprites/Default"));
+            ApplyColor(fallback, color);
+            return fallback;
+        }
+
+        private float GetEffectiveOpacity()
+        {
+            if (_avatar != null && _avatar.isLocal)
+            {
+                return DinkConfig.VisibleInFirstPerson.Value
+                    ? Mathf.Clamp01(DinkConfig.SelfOpacity.Value)
+                    : 0f;
+            }
+
+            if (_visuals != null && _visuals.isMenuAvatar)
+            {
+                if (DinkCustomizerUI.PreviewSelfOpacity)
+                {
+                    return DinkConfig.VisibleInFirstPerson.Value
+                        ? Mathf.Clamp01(DinkConfig.SelfOpacity.Value)
+                        : 0f;
+                }
+
+                return 1f;
+            }
+
+            return 1f;
+        }
+
+        private void ApplyOpacityAndMaterials(PlayerDinkCosmeticData settings)
+        {
+            if (_allRenderers == null)
+            {
+                return;
+            }
+
+            float opacity = GetEffectiveOpacity();
+
+            if (opacity <= 0.01f)
+            {
+                for (int i = 0; i < _allRenderers.Length; i++)
+                {
+                    if (_allRenderers[i] != null)
+                    {
+                        _allRenderers[i].enabled = false;
+                    }
+                }
+                return;
+            }
+
+            if (opacity < 0.99f)
+            {
+                GetConfiguredColors(settings, out Color shaftColor, out Color tipColor);
+                shaftColor.a = opacity;
+                tipColor.a = opacity;
+
+                if (_shaftTransparentMat == null)
+                {
+                    _shaftTransparentMat = CreateTransparentMaterial(shaftColor);
+                }
+                else
+                {
+                    ApplyColor(_shaftTransparentMat, shaftColor);
+                }
+
+                if (_tipTransparentMat == null)
+                {
+                    _tipTransparentMat = CreateTransparentMaterial(tipColor);
+                }
+                else
+                {
+                    ApplyColor(_tipTransparentMat, tipColor);
+                }
+
+                for (int i = 0; i < _allRenderers.Length; i++)
+                {
+                    MeshRenderer mr = _allRenderers[i];
+                    if (mr == null)
+                    {
+                        continue;
+                    }
+
+                    mr.enabled = true;
+                    mr.shadowCastingMode = ShadowCastingMode.Off;
+                    mr.sharedMaterial = mr == _tipRenderer ? _tipTransparentMat : _shaftTransparentMat;
+                }
+                return;
+            }
+
+            for (int i = 0; i < _allRenderers.Length; i++)
+            {
+                MeshRenderer mr = _allRenderers[i];
+                if (mr == null)
+                {
+                    continue;
+                }
+
+                mr.enabled = true;
+                mr.shadowCastingMode = ShadowCastingMode.On;
+                mr.sharedMaterial = mr == _tipRenderer ? _tipMat : _shaftMat;
             }
         }
 
@@ -551,46 +934,43 @@ namespace RepoDink
 
         private void LateUpdate()
         {
-            if (!_setupDone || _pelvisAnchor == null || _worldRigRoot == null || _visuals == null)
+            if (!_setupDone || _worldRigRoot == null || _visuals == null)
             {
                 return;
             }
 
-            _levelPollTimer += Time.deltaTime;
-            if (_levelPollTimer >= 0.5f)
+            if (!_hasBodyMeshBounds)
             {
-                _levelPollTimer = 0f;
-                int polled = DinkUpgradeManager.GetDinkLevel(_avatar);
-                if (polled != _currentLevel)
+                _bodyResolveTimer += Time.deltaTime;
+                if (_bodyResolveTimer >= 0.25f)
                 {
-                    SetLevel(polled, animate: polled > _currentLevel);
+                    _bodyResolveTimer = 0f;
+                    TryResolveBodyBottomMesh();
                 }
             }
+
+            if (!_visuals.isMenuAvatar)
+            {
+                _levelPollTimer += Time.deltaTime;
+                if (_levelPollTimer >= 0.5f)
+                {
+                    _levelPollTimer = 0f;
+                    int polled = DinkUpgradeManager.GetDinkLevel(_avatar);
+                    if (polled != _currentLevel)
+                    {
+                        SetLevel(polled, animate: polled > _currentLevel);
+                    }
+                }
+            }
+
+            PlayerDinkCosmeticData settings = DinkCosmeticSync.GetSettingsForPlayer(_avatar, _visuals.isMenuAvatar);
 
             _colorRefreshTimer += Time.deltaTime;
             if (_colorRefreshTimer >= 0.25f)
             {
                 _colorRefreshTimer = 0f;
-                RefreshMaterialColors();
-            }
-
-            Vector3 currentAnchorOffset = new Vector3(
-                DinkConfig.AnchorOffsetX.Value,
-                DinkConfig.AnchorOffsetY.Value,
-                DinkConfig.AnchorOffsetZ.Value
-            );
-            if ((currentAnchorOffset - _lastAnchorOffset).sqrMagnitude > 0.000001f)
-            {
-                Vector3 deltaLocal = currentAnchorOffset - _lastAnchorOffset;
-                Vector3 deltaWorld = _pelvisAnchor.right * deltaLocal.x
-                    + _pelvisAnchor.up * deltaLocal.y
-                    + _pelvisAnchor.forward * deltaLocal.z;
-                for (int i = 0; i < NodeCount; i++)
-                {
-                    _nodes[i] += deltaWorld;
-                    _prevNodes[i] += deltaWorld;
-                }
-                _lastAnchorOffset = currentAnchorOffset;
+                RefreshMaterialColors(settings);
+                ApplyOpacityAndMaterials(settings);
             }
 
             bool shouldHide = (_visuals.meshParent != null && !_visuals.meshParent.activeInHierarchy) ||
@@ -610,22 +990,44 @@ namespace RepoDink
                 _worldRigRoot.SetActive(true);
             }
 
-            UpdateVisibilityMode();
-
             float dt = Mathf.Min(Time.deltaTime, 0.033f);
             if (dt <= 0.0001f)
             {
                 return;
             }
 
+            ComputeAnchorFrame(
+                settings,
+                out Vector3 anchorPos,
+                out Vector3 basisRight,
+                out Vector3 basisUp,
+                out Vector3 basisForward,
+                out float scaleFactor
+            );
+
+            Vector3 currentOffset = new Vector3(settings.OffsetX, settings.OffsetY, settings.OffsetZ);
+            if ((currentOffset - _lastAppliedOffset).sqrMagnitude > 0.000001f)
+            {
+                Vector3 deltaOffset = currentOffset - _lastAppliedOffset;
+                Vector3 deltaWorld = (basisRight * deltaOffset.x + basisUp * deltaOffset.y + basisForward * deltaOffset.z) * scaleFactor;
+                for (int i = 0; i < NodeCount; i++)
+                {
+                    _nodes[i] += deltaWorld;
+                    _prevNodes[i] += deltaWorld;
+                }
+                _lastAppliedOffset = currentOffset;
+            }
+
+            int effectiveLevel = _visuals.isMenuAvatar ? DinkCustomizerUI.PreviewLevel : _currentLevel;
+
             float targetLength = Mathf.Min(
                 DinkConfig.MaxVisualLength.Value,
-                DinkConfig.BaseLength.Value + _currentLevel * DinkConfig.LengthPerUpgrade.Value
-            );
+                DinkConfig.BaseLength.Value + effectiveLevel * DinkConfig.LengthPerUpgrade.Value
+            ) * scaleFactor;
             float targetRadius = Mathf.Min(
                 DinkConfig.BaseRadius.Value * 3f,
-                DinkConfig.BaseRadius.Value + _currentLevel * DinkConfig.RadiusPerUpgrade.Value
-            );
+                DinkConfig.BaseRadius.Value + effectiveLevel * DinkConfig.RadiusPerUpgrade.Value
+            ) * scaleFactor;
 
             _displayedLength = Mathf.Lerp(_displayedLength, targetLength, dt * 7f);
             _displayedRadius = Mathf.Lerp(_displayedRadius, targetRadius, dt * 7f);
@@ -638,32 +1040,20 @@ namespace RepoDink
                 renderRadius *= 1f + pop;
             }
 
-            SimulateVerletChain(dt, _displayedLength, renderRadius);
-            UpdateVisualTransforms(renderRadius);
-            UpdateDragDust(dt);
+            SimulateVerletChain(dt, anchorPos, basisForward, scaleFactor, effectiveLevel, _displayedLength, renderRadius);
+            UpdateVisualTransforms(anchorPos, basisRight, basisUp, basisForward, renderRadius);
+            UpdateDragDust(dt, anchorPos, effectiveLevel);
         }
 
-        private void UpdateVisibilityMode()
+        private void SimulateVerletChain(
+            float dt,
+            Vector3 anchorPos,
+            Vector3 anchorForward,
+            float scaleFactor,
+            int effectiveLevel,
+            float totalLength,
+            float radius)
         {
-            ShadowCastingMode mode = (_avatar != null && _avatar.isLocal && !DinkConfig.VisibleInFirstPerson.Value)
-                ? ShadowCastingMode.ShadowsOnly
-                : ShadowCastingMode.On;
-
-            for (int i = 0; i < _allRenderers.Length; i++)
-            {
-                MeshRenderer mr = _allRenderers[i];
-                if (mr != null && mr.shadowCastingMode != mode)
-                {
-                    mr.shadowCastingMode = mode;
-                }
-            }
-        }
-
-        private void SimulateVerletChain(float dt, float totalLength, float radius)
-        {
-            Vector3 anchorPos = GetEffectiveAnchorPos();
-            Vector3 anchorForward = _pelvisAnchor.forward;
-
             if ((anchorPos - _nodes[0]).sqrMagnitude > 4.0f)
             {
                 ResetChain(anchorPos, anchorForward, totalLength);
@@ -676,9 +1066,17 @@ namespace RepoDink
                 floorMask = Physics.DefaultRaycastLayers;
             }
 
-            float fallbackFloorY = _visuals.isMenuAvatar
-                ? anchorPos.y - 1.5f
-                : (_avatar != null ? _avatar.transform.position.y : anchorPos.y - 0.35f);
+            float fallbackFloorY;
+            if (_visuals.isMenuAvatar)
+            {
+                fallbackFloorY = effectiveLevel > 0
+                    ? anchorPos.y - 0.34f * scaleFactor
+                    : anchorPos.y - 1.5f * scaleFactor;
+            }
+            else
+            {
+                fallbackFloorY = _avatar != null ? _avatar.transform.position.y : anchorPos.y - 0.35f * scaleFactor;
+            }
 
             _groundHeights[0] = fallbackFloorY;
             _groundedFlags[0] = false;
@@ -699,7 +1097,7 @@ namespace RepoDink
                 }
 
                 _groundHeights[i] = groundY;
-                bool grounded = !_visuals.isMenuAvatar && _nodes[i].y <= groundY + radius + 0.025f;
+                bool grounded = (!_visuals.isMenuAvatar || effectiveLevel > 0) && _nodes[i].y <= groundY + radius + 0.025f;
                 _groundedFlags[i] = grounded;
 
                 float damping = grounded ? 0.68f : 0.92f;
@@ -751,7 +1149,7 @@ namespace RepoDink
                         _nodes[i] = _nodes[i - 1] + Vector3.down * segLen;
                     }
 
-                    if (!_visuals.isMenuAvatar)
+                    if (!_visuals.isMenuAvatar || effectiveLevel > 0)
                     {
                         float minY = _groundHeights[i] + radius;
                         if (_nodes[i].y < minY)
@@ -763,13 +1161,13 @@ namespace RepoDink
             }
         }
 
-        private void UpdateVisualTransforms(float radius)
+        private void UpdateVisualTransforms(
+            Vector3 anchorPos,
+            Vector3 anchorRight,
+            Vector3 anchorUp,
+            Vector3 anchorForward,
+            float radius)
         {
-            Vector3 anchorPos = GetEffectiveAnchorPos();
-            Vector3 anchorForward = _pelvisAnchor.forward;
-            Vector3 anchorUp = _pelvisAnchor.up;
-            Vector3 anchorRight = _pelvisAnchor.right;
-
             Vector3 ballBase = anchorPos - anchorUp * (radius * 1.15f) - anchorForward * (radius * 0.25f);
             Vector3 ballScale = Vector3.one * (radius * 2.15f);
 
@@ -804,9 +1202,8 @@ namespace RepoDink
             _tipMesh.localScale = new Vector3(radius * 2.3f, radius * 2.6f, radius * 2.3f);
         }
 
-        private void UpdateDragDust(float dt)
+        private void UpdateDragDust(float dt, Vector3 anchorPos, int effectiveLevel)
         {
-            Vector3 anchorPos = GetEffectiveAnchorPos();
             float moveSpeed = (anchorPos - _lastAnchorPos).magnitude / Mathf.Max(dt, 0.001f);
             _lastAnchorPos = anchorPos;
 
@@ -816,7 +1213,8 @@ namespace RepoDink
             }
 
             ParticleSystem.EmissionModule emission = _dragDust.emission;
-            if (!DinkConfig.EnableDragDust.Value || _visuals.isMenuAvatar || _currentLevel <= 0 || moveSpeed <= 0.25f)
+            float opacity = GetEffectiveOpacity();
+            if (!DinkConfig.EnableDragDust.Value || _visuals.isMenuAvatar || effectiveLevel <= 0 || opacity <= 0.01f || moveSpeed <= 0.25f)
             {
                 emission.rateOverTime = 0f;
                 return;
