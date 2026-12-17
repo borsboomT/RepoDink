@@ -12,6 +12,7 @@ A comedy BepInEx mod for **R.E.P.O.** that gives every player a physics-simulate
   - **Local-Only Self Opacity (`0%`–`100%`)**: Fade or completely hide your own dink from your own point of view while other players still see it at 100%.
 - **Always in the shop**: Every shop visit reserves an upgrade shelf slot for the **Dink Length Upgrade** (configurable count), complete with a custom rosy canister visual.
 - **Pure downside progression**: Each upgrade increases your length and girth while applying a multiplicative movement speed penalty (`Pow(1 - SlowdownPerUpgrade, level)`) across walking, sprinting, and crouching—plus extra drag while crouching/crawling.
+- **Uncontrollable white tip Spewer bursts**: Every dink randomly fires R.E.P.O.'s Spewer (`SemiPuke`) burst from the tip—recolored creamy white—completely out of the player's control, hurting hit players and firing more frequently with each upgrade (`[Spew]` synced in multiplayer via `DinkSpewSync`).
 - **Multiplayer, save-synced & LateJoin+ compatible**: Powered by **REPOLib** (`REPOLib.Modules.Items` + `REPOLib.Modules.Upgrades`), with automatic dictionary re-binding on `ReceiveSyncData` for late-joining players.
 
 ## Requirements
@@ -33,6 +34,7 @@ Run the game once with the mod installed to generate `BepInEx\config\RepoDink.cf
 - **`[Movement Slowdown]`**: `SlowdownPerUpgrade` (default `0.15`), `MinSpeedMultiplier` (default `0.15`), `CrouchExtraDragMultiplier` (default `0.90`)
 - **`[Visuals & Physics]`**: `BaseLength`, `LengthPerUpgrade`, `MaxVisualLength`, `BaseRadius`, `RadiusPerUpgrade`, `ColorMode` (`FleshTone`, `MatchPlayerColor`, `CustomColor`), `CustomShaftColorHex`, `CustomTipColorHex`, `VisibleInFirstPerson`, `SelfOpacity`, `ShowOnMenuAvatar`, `EnableDragDust`, `AnchorOffsetX`, `AnchorOffsetY`, `AnchorOffsetZ`
 - **`[Customizer UI]`**: `CustomizerHotkey` (default `F7`), `AutoTintTip`
+- **`[Spew]`**: `SpewEnabled`, `SpewBaseMinInterval`, `SpewBaseMaxInterval`, `SpewIntervalMultiplierPerUpgrade`, `SpewMinIntervalFloor`, `SpewDuration`, `SpewRange`, `SpewDamage`, `SpewDamageCooldown`, `SpewHurtsSelf`
 
 ## Building from Source
 

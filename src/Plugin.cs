@@ -21,6 +21,7 @@ namespace RepoDink
 
             DinkConfig.Bind(Config);
             DinkCosmeticSync.Initialize();
+            DinkSpewSync.Initialize();
 
             GameObject uiHost = new GameObject("RepoDinkUIHost");
             uiHost.hideFlags = HideFlags.HideAndDontSave;

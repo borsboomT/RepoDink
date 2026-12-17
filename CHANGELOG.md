@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.8 - Uncontrollable White Tip Spewer Bursts
+- Added random, uncontrollable Spewer (`SemiPuke`) particle/light/sound bursts erupting directly from each player's dink tip (`DinkSpewEffect`), recolored creamy white on isolated cloned materials/particle systems so vanilla Spewers stay unchanged.
+- Buying more **Dink Length Upgrades** increases burst frequency multiplicatively (`SpewIntervalMultiplierPerUpgrade` per level down to `SpewMinIntervalFloor`), while players have no manual trigger or toggle to stop or fire it.
+- Added authoritative player-only arc hit detection (`ApplySpewDamage`) that damages and knocks back players caught in the white stream (with wall occlusion, per-victim cooldown, and optional `SpewHurtsSelf`), synced across multiplayer via `DinkSpewSync`.
+- Added `[Spew]` configuration options in `BepInEx/config/RepoDink.cfg`.
+
 ## 1.0.7 - Item Dictionary & Shop Registration Reliability Fix
 - Fixed `DinkItem` missing from `StatsManager.itemDictionary` on the host (caused by `REPOLib._initialItemsRegistered` queueing timing and `LoadGame` / `ResetAllStats` dictionary resets), which caused both the missing shop upgrade and LateJoin+'s `"The host's game has no item ..."` spawn error.
 - Added `EnsureItemInStatsManager()` (inserting into `itemDictionary` and `item*` stat dictionaries immediately and verifying the `"Items/Item Upgrade Dink Length"` network prefab), `HideFlags.DontUnloadUnusedAsset` on runtime ScriptableObjects, `Resources` template fallbacks, and hooks on `StatsManager.LoadGame`, `StatsManager.ResetAllStats`, `ShopManager.ShopInitialize`, and `ShopManager.GetAllItemsFromStatsManager`.

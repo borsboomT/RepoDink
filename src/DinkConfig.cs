@@ -44,6 +44,18 @@ namespace RepoDink
         public static ConfigEntry<KeyCode> CustomizerHotkey { get; private set; }
         public static ConfigEntry<bool> AutoTintTip { get; private set; }
 
+        // Spew
+        public static ConfigEntry<bool> SpewEnabled { get; private set; }
+        public static ConfigEntry<float> SpewBaseMinInterval { get; private set; }
+        public static ConfigEntry<float> SpewBaseMaxInterval { get; private set; }
+        public static ConfigEntry<float> SpewIntervalMultiplierPerUpgrade { get; private set; }
+        public static ConfigEntry<float> SpewMinIntervalFloor { get; private set; }
+        public static ConfigEntry<float> SpewDuration { get; private set; }
+        public static ConfigEntry<float> SpewRange { get; private set; }
+        public static ConfigEntry<int> SpewDamage { get; private set; }
+        public static ConfigEntry<float> SpewDamageCooldown { get; private set; }
+        public static ConfigEntry<bool> SpewHurtsSelf { get; private set; }
+
         public static void Bind(ConfigFile config)
         {
             // Shop & Upgrade
@@ -258,6 +270,101 @@ namespace RepoDink
                 "AutoTintTip",
                 true,
                 "Automatically derive a complementary tip color when choosing a custom shaft color."
+            );
+
+            // Spew
+            SpewEnabled = config.Bind(
+                "Spew",
+                "SpewEnabled",
+                true,
+                "Whether players' dinks randomly trigger uncontrollable white Spewer bursts from the tip."
+            );
+
+            SpewBaseMinInterval = config.Bind(
+                "Spew",
+                "SpewBaseMinInterval",
+                35f,
+                new ConfigDescription(
+                    "Minimum base seconds between random spew bursts at level 0.",
+                    new AcceptableValueRange<float>(2f, 300f)
+                )
+            );
+
+            SpewBaseMaxInterval = config.Bind(
+                "Spew",
+                "SpewBaseMaxInterval",
+                75f,
+                new ConfigDescription(
+                    "Maximum base seconds between random spew bursts at level 0.",
+                    new AcceptableValueRange<float>(3f, 600f)
+                )
+            );
+
+            SpewIntervalMultiplierPerUpgrade = config.Bind(
+                "Spew",
+                "SpewIntervalMultiplierPerUpgrade",
+                0.78f,
+                new ConfigDescription(
+                    "Multiplier applied to the spew interval per upgrade level (lower = more frequent with upgrades).",
+                    new AcceptableValueRange<float>(0.4f, 1f)
+                )
+            );
+
+            SpewMinIntervalFloor = config.Bind(
+                "Spew",
+                "SpewMinIntervalFloor",
+                4f,
+                new ConfigDescription(
+                    "Hard minimum seconds between random spew bursts regardless of upgrade count.",
+                    new AcceptableValueRange<float>(1f, 60f)
+                )
+            );
+
+            SpewDuration = config.Bind(
+                "Spew",
+                "SpewDuration",
+                2.0f,
+                new ConfigDescription(
+                    "Duration in seconds of each uncontrollable spew burst.",
+                    new AcceptableValueRange<float>(0.5f, 8f)
+                )
+            );
+
+            SpewRange = config.Bind(
+                "Spew",
+                "SpewRange",
+                4.5f,
+                new ConfigDescription(
+                    "Effective hit distance in meters along the white spew arc.",
+                    new AcceptableValueRange<float>(1f, 12f)
+                )
+            );
+
+            SpewDamage = config.Bind(
+                "Spew",
+                "SpewDamage",
+                8,
+                new ConfigDescription(
+                    "Damage dealt per hit tick to players caught in the spew.",
+                    new AcceptableValueRange<int>(1, 100)
+                )
+            );
+
+            SpewDamageCooldown = config.Bind(
+                "Spew",
+                "SpewDamageCooldown",
+                0.45f,
+                new ConfigDescription(
+                    "Minimum seconds between spew damage ticks on the same victim.",
+                    new AcceptableValueRange<float>(0.1f, 3f)
+                )
+            );
+
+            SpewHurtsSelf = config.Bind(
+                "Spew",
+                "SpewHurtsSelf",
+                false,
+                "Whether a player's own spew burst can also hurt themselves."
             );
         }
     }

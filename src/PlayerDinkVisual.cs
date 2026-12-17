@@ -56,6 +56,12 @@ namespace RepoDink
         private Vector3 _lastAppliedOffset;
         private bool _setupDone;
 
+        private DinkSpewEffect _spewEffect;
+        private float _spewCooldownTimer;
+        private float _spewRemaining;
+        private bool _spewTimerInitialized;
+        private readonly Dictionary<int, float> _victimDamageTimes = new Dictionary<int, float>();
+
         public void Setup(PlayerAvatarVisuals visuals)
         {
             if (_setupDone || visuals == null)
@@ -164,6 +170,12 @@ namespace RepoDink
             {
                 Destroy(_dustMat);
             }
+
+            if (_spewEffect != null)
+            {
+                _spewEffect.Dispose();
+                _spewEffect = null;
+            }
         }
 
         public void SyncLevelFromStats(bool animate)
@@ -180,7 +192,28 @@ namespace RepoDink
                 _popTimer = 0.45f;
             }
 
+            if (clamped > _currentLevel && _spewTimerInitialized && _spewRemaining <= 0f)
+            {
+                _spewCooldownTimer = Mathf.Min(_spewCooldownTimer, ComputeRandomSpewInterval(clamped));
+            }
+
             _currentLevel = clamped;
+        }
+
+        public void StartSpewFromNetwork(float duration)
+        {
+            if (!_setupDone || (_visuals != null && _visuals.isMenuAvatar))
+            {
+                return;
+            }
+
+            if (DinkConfig.SpewEnabled != null && !DinkConfig.SpewEnabled.Value)
+            {
+                return;
+            }
+
+            _spewRemaining = Mathf.Max(_spewRemaining, Mathf.Max(0.25f, duration));
+            _victimDamageTimes.Clear();
         }
 
         public void ForceRefreshCosmetics()
@@ -978,6 +1011,13 @@ namespace RepoDink
 
             if (shouldHide)
             {
+                _spewRemaining = 0f;
+                if (_spewEffect != null)
+                {
+                    Vector3 lastTip = _tipMesh != null ? _tipMesh.position : transform.position;
+                    _spewEffect.Tick(false, lastTip, Quaternion.identity);
+                }
+
                 if (_worldRigRoot.activeSelf)
                 {
                     _worldRigRoot.SetActive(false);
@@ -1040,9 +1080,230 @@ namespace RepoDink
                 renderRadius *= 1f + pop;
             }
 
-            SimulateVerletChain(dt, anchorPos, basisForward, scaleFactor, effectiveLevel, _displayedLength, renderRadius);
+            bool isSpewing = UpdateSpewState(dt, effectiveLevel);
+
+            SimulateVerletChain(
+                dt,
+                anchorPos,
+                basisForward,
+                scaleFactor,
+                effectiveLevel,
+                _displayedLength,
+                renderRadius,
+                isSpewing
+            );
             UpdateVisualTransforms(anchorPos, basisRight, basisUp, basisForward, renderRadius);
             UpdateDragDust(dt, anchorPos, effectiveLevel);
+            UpdateSpewVisualAndDamage(isSpewing, basisForward);
+        }
+
+        private bool UpdateSpewState(float dt, int effectiveLevel)
+        {
+            if (_visuals.isMenuAvatar || _avatar == null)
+            {
+                _spewRemaining = 0f;
+                return false;
+            }
+
+            bool spewEnabled = DinkConfig.SpewEnabled == null || DinkConfig.SpewEnabled.Value;
+            bool inGameplay = SemiFunc.RunIsLevel() || SemiFunc.RunIsShop() || SemiFunc.RunIsArena();
+            if (!spewEnabled || !inGameplay)
+            {
+                _spewRemaining = 0f;
+                return false;
+            }
+
+            if (_avatar.isLocal)
+            {
+                if (!_spewTimerInitialized)
+                {
+                    ResetSpewTimer(effectiveLevel);
+                }
+
+                if (_spewRemaining > 0f)
+                {
+                    _spewRemaining = Mathf.Max(0f, _spewRemaining - dt);
+                    if (_spewRemaining <= 0f)
+                    {
+                        ResetSpewTimer(effectiveLevel);
+                    }
+                }
+                else
+                {
+                    _spewCooldownTimer -= dt;
+                    if (_spewCooldownTimer <= 0f)
+                    {
+                        float dur = DinkConfig.SpewDuration != null ? DinkConfig.SpewDuration.Value : 2.0f;
+                        _spewRemaining = Mathf.Max(0.25f, dur);
+                        _victimDamageTimes.Clear();
+                        DinkSpewSync.BroadcastSpew(_avatar.steamID, _spewRemaining);
+                    }
+                }
+            }
+            else if (_spewRemaining > 0f)
+            {
+                _spewRemaining = Mathf.Max(0f, _spewRemaining - dt);
+            }
+
+            return _spewRemaining > 0f;
+        }
+
+        private void ResetSpewTimer(int level)
+        {
+            _spewCooldownTimer = ComputeRandomSpewInterval(level);
+            _spewTimerInitialized = true;
+        }
+
+        private static float ComputeRandomSpewInterval(int level)
+        {
+            float baseMin = DinkConfig.SpewBaseMinInterval != null ? DinkConfig.SpewBaseMinInterval.Value : 35f;
+            float baseMax = DinkConfig.SpewBaseMaxInterval != null ? DinkConfig.SpewBaseMaxInterval.Value : 75f;
+            if (baseMax < baseMin)
+            {
+                float tmp = baseMin;
+                baseMin = baseMax;
+                baseMax = tmp;
+            }
+
+            float mult = DinkConfig.SpewIntervalMultiplierPerUpgrade != null
+                ? DinkConfig.SpewIntervalMultiplierPerUpgrade.Value
+                : 0.78f;
+            float floor = DinkConfig.SpewMinIntervalFloor != null ? DinkConfig.SpewMinIntervalFloor.Value : 4f;
+
+            float scale = Mathf.Pow(Mathf.Clamp(mult, 0.1f, 1f), Mathf.Max(0, level));
+            float minInt = Mathf.Max(floor, baseMin * scale);
+            float maxInt = Mathf.Max(minInt + 0.5f, baseMax * scale);
+            return UnityEngine.Random.Range(minInt, maxInt);
+        }
+
+        private void UpdateSpewVisualAndDamage(bool isSpewing, Vector3 basisForward)
+        {
+            Vector3 tipPos = _tipMesh != null ? _tipMesh.position : _nodes[NodeCount - 1];
+            Vector3 tipTangent = _nodes[NodeCount - 1] - _nodes[NodeCount - 2];
+            if (tipTangent.sqrMagnitude < 0.0001f)
+            {
+                tipTangent = basisForward;
+            }
+
+            tipTangent.Normalize();
+            Vector3 spewDir = Vector3.Slerp(tipTangent, basisForward, 0.45f).normalized;
+            if (spewDir.y < -0.25f)
+            {
+                Vector3 levelForward = new Vector3(spewDir.x, -0.15f, spewDir.z);
+                if (levelForward.sqrMagnitude > 0.0001f)
+                {
+                    spewDir = Vector3.Slerp(spewDir, levelForward.normalized, 0.55f).normalized;
+                }
+            }
+
+            Quaternion aimRot = spewDir.sqrMagnitude > 0.0001f
+                ? Quaternion.LookRotation(spewDir, Vector3.up)
+                : Quaternion.identity;
+
+            if (_spewEffect == null && isSpewing)
+            {
+                _spewEffect = new DinkSpewEffect(gameObject.scene);
+            }
+
+            if (_spewEffect != null)
+            {
+                _spewEffect.Tick(isSpewing, tipPos, aimRot);
+            }
+
+            if (isSpewing && _avatar != null && _avatar.isLocal && !_visuals.isMenuAvatar)
+            {
+                ApplySpewDamage(tipPos, spewDir);
+            }
+        }
+
+        private void ApplySpewDamage(Vector3 tipPos, Vector3 spewDir)
+        {
+            List<PlayerAvatar> players = SemiFunc.PlayerGetAll();
+            if (players == null || players.Count == 0)
+            {
+                return;
+            }
+
+            float range = DinkConfig.SpewRange != null ? DinkConfig.SpewRange.Value : 4.5f;
+            int damage = DinkConfig.SpewDamage != null ? Mathf.Max(1, DinkConfig.SpewDamage.Value) : 8;
+            float cooldown = DinkConfig.SpewDamageCooldown != null ? DinkConfig.SpewDamageCooldown.Value : 0.45f;
+            bool hurtSelf = DinkConfig.SpewHurtsSelf != null && DinkConfig.SpewHurtsSelf.Value;
+            LayerMask visionMask = SemiFunc.LayerMaskGetVisionObstruct();
+
+            for (int i = 0; i < players.Count; i++)
+            {
+                PlayerAvatar target = players[i];
+                if (target == null || target.deadSet || target.isDisabled || target.playerHealth == null)
+                {
+                    continue;
+                }
+
+                if (target == _avatar && !hurtSelf)
+                {
+                    continue;
+                }
+
+                int victimId = target.GetInstanceID();
+                if (_victimDamageTimes.TryGetValue(victimId, out float lastHitTime) &&
+                    Time.time - lastHitTime < cooldown)
+                {
+                    continue;
+                }
+
+                Vector3 torsoBottom = target.transform.position + Vector3.up * 0.15f;
+                Vector3 torsoTop = target.transform.position + Vector3.up * 1.15f;
+                Vector3 chestCenter = (torsoBottom + torsoTop) * 0.5f;
+
+                float minDistSq = float.MaxValue;
+                const int Samples = 6;
+                for (int s = 1; s <= Samples; s++)
+                {
+                    float t = (float)s / Samples;
+                    Vector3 samplePos = tipPos + spewDir * (range * t) + Vector3.down * (0.45f * t * t * range);
+                    Vector3 closest = ClosestPointOnSegment(torsoBottom, torsoTop, samplePos);
+                    float distSq = (samplePos - closest).sqrMagnitude;
+                    if (distSq < minDistSq)
+                    {
+                        minDistSq = distSq;
+                    }
+                }
+
+                if (minDistSq > 0.58f * 0.58f)
+                {
+                    continue;
+                }
+
+                if (visionMask.value != 0 &&
+                    Physics.Linecast(tipPos, chestCenter, visionMask, QueryTriggerInteraction.Ignore))
+                {
+                    continue;
+                }
+
+                _victimDamageTimes[victimId] = Time.time;
+                if (target.isLocal)
+                {
+                    target.playerHealth.Hurt(damage, true, -1, false);
+                }
+                else
+                {
+                    target.playerHealth.HurtOther(damage, tipPos, true, -1, false);
+                }
+
+                target.ForceImpulse(spewDir * 3.5f + Vector3.up * 1.2f);
+            }
+        }
+
+        private static Vector3 ClosestPointOnSegment(Vector3 a, Vector3 b, Vector3 point)
+        {
+            Vector3 ab = b - a;
+            float lenSq = ab.sqrMagnitude;
+            if (lenSq <= 0.00001f)
+            {
+                return a;
+            }
+
+            float t = Mathf.Clamp01(Vector3.Dot(point - a, ab) / lenSq);
+            return a + ab * t;
         }
 
         private void SimulateVerletChain(
@@ -1052,7 +1313,8 @@ namespace RepoDink
             float scaleFactor,
             int effectiveLevel,
             float totalLength,
-            float radius)
+            float radius,
+            bool isSpewing)
         {
             if ((anchorPos - _nodes[0]).sqrMagnitude > 4.0f)
             {
@@ -1112,6 +1374,19 @@ namespace RepoDink
                 else if (i == 2)
                 {
                     accel += anchorForward * 1.0f;
+                }
+
+                if (isSpewing && i >= NodeCount / 2)
+                {
+                    float tipWeight = (float)(i - NodeCount / 2) / (NodeCount - 1 - NodeCount / 2);
+                    Vector3 lateral = Vector3.Cross(Vector3.up, anchorForward);
+                    if (lateral.sqrMagnitude > 0.0001f)
+                    {
+                        lateral.Normalize();
+                    }
+
+                    float whipWave = Mathf.Sin(Time.time * 24f + i * 0.85f) * 2.2f;
+                    accel += (Vector3.up * 6.5f + anchorForward * 5.0f + lateral * whipWave) * tipWeight;
                 }
 
                 _nodes[i] += velocity + accel * (dt * dt);
