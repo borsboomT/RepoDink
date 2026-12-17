@@ -27,8 +27,51 @@ namespace RepoDink.Patches
         [HarmonyPriority(Priority.Low)]
         private static void StatsManagerRunStartStatsPostfix(StatsManager __instance)
         {
+            DinkUpgradeManager.EnsureRegistered(__instance);
+            DinkUpgradeManager.EnsureItemInStatsManager(__instance);
             DinkUpgradeManager.EnsureUpgradeInfo(__instance);
             DinkUpgradeManager.SyncDictionaryFromStatsManager();
+        }
+
+        [HarmonyPatch(typeof(StatsManager), nameof(StatsManager.LoadGame))]
+        [HarmonyPostfix]
+        private static void StatsManagerLoadGamePostfix(StatsManager __instance)
+        {
+            DinkUpgradeManager.EnsureRegistered(__instance);
+            DinkUpgradeManager.EnsureItemInStatsManager(__instance);
+            DinkUpgradeManager.EnsureUpgradeInfo(__instance);
+            DinkUpgradeManager.SyncDictionaryFromStatsManager();
+        }
+
+        [HarmonyPatch(typeof(StatsManager), nameof(StatsManager.ResetAllStats))]
+        [HarmonyPostfix]
+        private static void StatsManagerResetAllStatsPostfix(StatsManager __instance)
+        {
+            DinkUpgradeManager.EnsureRegistered(__instance);
+            DinkUpgradeManager.EnsureItemInStatsManager(__instance);
+            DinkUpgradeManager.EnsureUpgradeInfo(__instance);
+        }
+
+        [HarmonyPatch(typeof(ShopManager), nameof(ShopManager.ShopInitialize))]
+        [HarmonyPrefix]
+        private static void ShopInitializePrefix()
+        {
+            if (StatsManager.instance != null)
+            {
+                DinkUpgradeManager.EnsureRegistered(StatsManager.instance);
+                DinkUpgradeManager.EnsureItemInStatsManager(StatsManager.instance);
+            }
+        }
+
+        [HarmonyPatch(typeof(ShopManager), nameof(ShopManager.GetAllItemsFromStatsManager))]
+        [HarmonyPrefix]
+        private static void GetAllItemsFromStatsManagerPrefix()
+        {
+            if (StatsManager.instance != null)
+            {
+                DinkUpgradeManager.EnsureRegistered(StatsManager.instance);
+                DinkUpgradeManager.EnsureItemInStatsManager(StatsManager.instance);
+            }
         }
 
         [HarmonyPatch(typeof(ItemAttributes), nameof(ItemAttributes.GetItemNameLocalized))]
@@ -55,9 +98,10 @@ namespace RepoDink.Patches
                 return;
             }
 
-            if (DinkUpgradeManager.DinkItem == null && StatsManager.instance != null)
+            if (StatsManager.instance != null)
             {
                 DinkUpgradeManager.EnsureRegistered(StatsManager.instance);
+                DinkUpgradeManager.EnsureItemInStatsManager(StatsManager.instance);
             }
 
             if (ShopManager.instance == null)
@@ -83,6 +127,9 @@ namespace RepoDink.Patches
             List<ItemVolume> matchingVolumes = CollectMatchingVolumes(shop.itemVolumes, DinkUpgradeManager.DinkItem.itemVolume);
             if (matchingVolumes.Count == 0)
             {
+                DinkPlugin.Log?.LogInfo(
+                    $"ShopPopulateItemVolumesPrefix: No matching volume for {DinkUpgradeManager.DinkItem.itemVolume} among {DescribeVolumes(shop.itemVolumes)}."
+                );
                 return;
             }
 
@@ -132,7 +179,6 @@ namespace RepoDink.Patches
                 return;
             }
 
-            // Fallback if shop.itemVolumes was populated inside ShopPopulateItemVolumes
             ItemAttributes[] existingItems = Object.FindObjectsOfType<ItemAttributes>();
             for (int i = 0; i < existingItems.Length; i++)
             {
@@ -151,7 +197,9 @@ namespace RepoDink.Patches
             List<ItemVolume> fallbackVolumes = CollectMatchingVolumes(shop.itemVolumes, DinkUpgradeManager.DinkItem.itemVolume, preferEmpty: true);
             if (fallbackVolumes.Count == 0)
             {
-                DinkPlugin.Log?.LogWarning("ShopPopulateItemVolumesPostfix: No matching ItemVolume found in ShopManager.itemVolumes.");
+                DinkPlugin.Log?.LogWarning(
+                    $"ShopPopulateItemVolumesPostfix: No matching ItemVolume for {DinkUpgradeManager.DinkItem.itemVolume} among {DescribeVolumes(shop.itemVolumes)}."
+                );
                 return;
             }
 
@@ -162,6 +210,25 @@ namespace RepoDink.Patches
             }
 
             DinkPlugin.Log?.LogInfo($"Fallback-guaranteed {spawnTarget}x '{DinkUpgradeManager.DinkItem.itemName}' in the shop.");
+        }
+
+        private static string DescribeVolumes(List<ItemVolume> volumes)
+        {
+            if (volumes == null || volumes.Count == 0)
+            {
+                return "(none)";
+            }
+
+            HashSet<string> kinds = new HashSet<string>();
+            for (int i = 0; i < volumes.Count; i++)
+            {
+                if (volumes[i] != null)
+                {
+                    kinds.Add(volumes[i].itemVolume.ToString());
+                }
+            }
+
+            return string.Join(", ", kinds);
         }
 
         private static List<ItemVolume> CollectMatchingVolumes(

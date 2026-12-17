@@ -21,13 +21,14 @@ namespace RepoDink
 
         public static void EnsureRegistered(StatsManager statsManager)
         {
-            if (statsManager == null || statsManager.itemDictionary == null || statsManager.itemDictionary.Count == 0)
+            if (statsManager == null)
             {
                 return;
             }
 
-            if (_initialized)
+            if (_initialized && DinkItem != null && _prefabContainer != null)
             {
+                EnsureItemInStatsManager(statsManager);
                 EnsureUpgradeInfo(statsManager);
                 return;
             }
@@ -35,17 +36,22 @@ namespace RepoDink
             Item templateItem = FindTemplateUpgradeItem(statsManager);
             if (templateItem == null || templateItem.prefab == null || templateItem.prefab.Prefab == null)
             {
+                int dictCount = statsManager.itemDictionary != null ? statsManager.itemDictionary.Count : -1;
+                int upgradeTypedCount = CountUpgradeTypedItems(statsManager);
                 DinkPlugin.Log?.LogError(
-                    $"DinkUpgradeManager: Could not find a vanilla upgrade template in StatsManager.itemDictionary (count={statsManager.itemDictionary.Count})."
+                    $"DinkUpgradeManager: Could not find a vanilla upgrade template (itemDictionary.Count={dictCount}, upgradeTypedCount={upgradeTypedCount})."
                 );
                 return;
             }
 
             GameObject templatePrefab = templateItem.prefab.Prefab;
 
-            _prefabContainer = new GameObject("RepoDinkPrefabContainer");
-            _prefabContainer.SetActive(false);
-            UnityEngine.Object.DontDestroyOnLoad(_prefabContainer);
+            if (_prefabContainer == null)
+            {
+                _prefabContainer = new GameObject("RepoDinkPrefabContainer");
+                _prefabContainer.SetActive(false);
+                UnityEngine.Object.DontDestroyOnLoad(_prefabContainer);
+            }
 
             GameObject prefabClone = UnityEngine.Object.Instantiate(templatePrefab, _prefabContainer.transform);
             prefabClone.name = ItemAssetName;
@@ -75,12 +81,14 @@ namespace RepoDink
 
             ColorPresets colorPreset = ScriptableObject.CreateInstance<ColorPresets>();
             colorPreset.name = "ColorPreset_DinkUpgrade";
+            colorPreset.hideFlags = HideFlags.DontUnloadUnusedAsset;
             colorPreset.colorMain = new Color(0.95f, 0.52f, 0.65f, 1f);
             colorPreset.colorLight = new Color(1.0f, 0.78f, 0.85f, 1f);
             colorPreset.colorDark = new Color(0.65f, 0.25f, 0.38f, 1f);
 
             Item customItem = UnityEngine.Object.Instantiate(templateItem);
             customItem.name = ItemAssetName;
+            customItem.hideFlags = HideFlags.DontUnloadUnusedAsset;
             customItem.itemName = DinkConfig.UpgradeDisplayName.Value;
             customItem.itemNameLocalized = null;
             customItem.description = "Increases your dink length. Makes you slower because it drags on the ground.";
@@ -99,6 +107,7 @@ namespace RepoDink
             float baseMin = templateItem.value != null ? templateItem.value.valueMin : 4f;
             float baseMax = templateItem.value != null ? templateItem.value.valueMax : 6f;
             priceValue.name = "Value_DinkUpgrade";
+            priceValue.hideFlags = HideFlags.DontUnloadUnusedAsset;
             priceValue.valueMin = Mathf.Max(1f, Mathf.Round(baseMin * priceMult));
             priceValue.valueMax = Mathf.Max(priceValue.valueMin, Mathf.Round(baseMax * priceMult));
             customItem.value = priceValue;
@@ -118,13 +127,30 @@ namespace RepoDink
             itemUpgrade.beamColor = colorPreset.colorMain;
             itemUpgrade.isPlayerUpgrade = true;
 
-            CustomizeCanisterVisuals(prefabClone, colorPreset);
+            try
+            {
+                CustomizeCanisterVisuals(prefabClone, colorPreset);
+            }
+            catch (Exception ex)
+            {
+                DinkPlugin.Log?.LogWarning($"DinkUpgradeManager: CustomizeCanisterVisuals failed (continuing registration): {ex.Message}");
+            }
 
             PrefabRef prefabRef = Items.RegisterItem(attrs);
             if (prefabRef == null)
             {
-                DinkPlugin.Log?.LogError("DinkUpgradeManager: REPOLib Items.RegisterItem returned null.");
-                return;
+                if (NetworkPrefabs.TryGetNetworkPrefabRef("Items/" + ItemAssetName, out PrefabRef existingRef) && existingRef != null)
+                {
+                    customItem.prefab = existingRef;
+                    prefabRef = existingRef;
+                    DinkPlugin.Log?.LogWarning("DinkUpgradeManager: Items.RegisterItem returned null; recovered existing NetworkPrefabRef.");
+                }
+                else
+                {
+                    DinkPlugin.Log?.LogError("DinkUpgradeManager: REPOLib Items.RegisterItem returned null and no existing NetworkPrefabRef was found.");
+                    UnityEngine.Object.DestroyImmediate(prefabClone);
+                    return;
+                }
             }
 
             DinkUpgrade = Upgrades.GetUpgrade(UpgradeId)
@@ -132,11 +158,62 @@ namespace RepoDink
             DinkItem = customItem;
             _initialized = true;
 
+            EnsureItemInStatsManager(statsManager);
             EnsureUpgradeInfo(statsManager);
 
             DinkPlugin.Log?.LogInfo(
-                $"Registered upgrade '{customItem.itemName}' (ID: {UpgradeId}, Type: {customItem.itemType}, Volume: {customItem.itemVolume}, Value: {priceValue.valueMin}-{priceValue.valueMax}, Prefab: {prefabRef.ResourcePath})."
+                $"Registered upgrade '{customItem.itemName}' (ID: {UpgradeId}, Asset: {customItem.name}, Type: {customItem.itemType}, Volume: {customItem.itemVolume}, Value: {priceValue.valueMin}-{priceValue.valueMax}, Prefab: {prefabRef.ResourcePath})."
             );
+        }
+
+        public static void EnsureItemInStatsManager(StatsManager statsManager)
+        {
+            if (DinkItem == null || statsManager == null)
+            {
+                return;
+            }
+
+            DinkItem.disabled = false;
+
+            if (!NetworkPrefabs.HasNetworkPrefab("Items/" + ItemAssetName) && _prefabContainer != null)
+            {
+                ItemAttributes attrs = _prefabContainer.GetComponentInChildren<ItemAttributes>(true);
+                if (attrs != null)
+                {
+                    PrefabRef r = NetworkPrefabs.RegisterNetworkPrefab("Items/" + ItemAssetName, attrs.gameObject);
+                    if (r != null)
+                    {
+                        DinkItem.prefab = r;
+                    }
+                }
+            }
+
+            if (statsManager.itemDictionary == null)
+            {
+                return;
+            }
+
+            if (!statsManager.itemDictionary.TryGetValue(DinkItem.name, out Item existing) || existing == null)
+            {
+                statsManager.itemDictionary[DinkItem.name] = DinkItem;
+
+                List<Dictionary<string, int>> itemDicts = statsManager.AllDictionariesWithPrefix("item");
+                if (itemDicts != null)
+                {
+                    for (int i = 0; i < itemDicts.Count; i++)
+                    {
+                        Dictionary<string, int> d = itemDicts[i];
+                        if (d != null && !d.ContainsKey(DinkItem.name))
+                        {
+                            d[DinkItem.name] = 0;
+                        }
+                    }
+                }
+
+                DinkPlugin.Log?.LogInfo(
+                    $"Inserted '{DinkItem.name}' into StatsManager.itemDictionary (total={statsManager.itemDictionary.Count})."
+                );
+            }
         }
 
         public static void EnsureUpgradeInfo(StatsManager statsManager)
@@ -156,46 +233,102 @@ namespace RepoDink
             }
         }
 
+        private static int CountUpgradeTypedItems(StatsManager statsManager)
+        {
+            if (statsManager == null || statsManager.itemDictionary == null)
+            {
+                return 0;
+            }
+
+            int count = 0;
+            foreach (Item item in statsManager.itemDictionary.Values)
+            {
+                if (item != null &&
+                    (item.itemType == SemiFunc.itemType.item_upgrade || item.itemType == SemiFunc.itemType.player_upgrade))
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+
         private static Item FindTemplateUpgradeItem(StatsManager statsManager)
         {
-            if (statsManager.itemDictionary == null)
+            if (statsManager != null && statsManager.itemDictionary != null && statsManager.itemDictionary.Count > 0)
+            {
+                Item fromDict = FindTemplateFromCollection(statsManager.itemDictionary.Values);
+                if (fromDict != null)
+                {
+                    return fromDict;
+                }
+            }
+
+            Item[] loadedItems = Resources.FindObjectsOfTypeAll<Item>();
+            if (loadedItems != null && loadedItems.Length > 0)
+            {
+                Item fromLoaded = FindTemplateFromCollection(loadedItems);
+                if (fromLoaded != null)
+                {
+                    return fromLoaded;
+                }
+            }
+
+            Item[] resourceItems = Resources.LoadAll<Item>("items");
+            if (resourceItems != null && resourceItems.Length > 0)
+            {
+                return FindTemplateFromCollection(resourceItems);
+            }
+
+            return null;
+        }
+
+        private static Item FindTemplateFromCollection(IEnumerable<Item> items)
+        {
+            if (items == null)
             {
                 return null;
             }
 
             Item fallback = null;
-            foreach (Item item in statsManager.itemDictionary.Values)
+            foreach (Item item in items)
             {
-                if (item == null || item.prefab == null || item.prefab.Prefab == null)
+                try
                 {
-                    continue;
-                }
+                    if (item == null || item.name == ItemAssetName || item.prefab == null || item.prefab.Prefab == null)
+                    {
+                        continue;
+                    }
 
-                if (item.itemType != SemiFunc.itemType.item_upgrade &&
-                    item.itemType != SemiFunc.itemType.player_upgrade)
-                {
-                    continue;
-                }
+                    if (item.itemType != SemiFunc.itemType.item_upgrade &&
+                        item.itemType != SemiFunc.itemType.player_upgrade)
+                    {
+                        continue;
+                    }
 
-                GameObject go = item.prefab.Prefab;
-                if (go.GetComponent<ItemAttributes>() == null ||
-                    go.GetComponentInChildren<ItemUpgrade>(true) == null ||
-                    go.GetComponentInChildren<ItemToggle>(true) == null)
-                {
-                    continue;
-                }
+                    GameObject go = item.prefab.Prefab;
+                    if (go.GetComponent<ItemAttributes>() == null ||
+                        go.GetComponentInChildren<ItemUpgrade>(true) == null ||
+                        go.GetComponentInChildren<ItemToggle>(true) == null)
+                    {
+                        continue;
+                    }
 
-                if (item.name.IndexOf("Sprint", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    item.name.IndexOf("Health", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    item.name.IndexOf("Speed", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    item.name.IndexOf("Strength", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    return item;
-                }
+                    if (item.name.IndexOf("Sprint", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        item.name.IndexOf("Health", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        item.name.IndexOf("Speed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        item.name.IndexOf("Strength", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return item;
+                    }
 
-                if (fallback == null)
+                    if (fallback == null)
+                    {
+                        fallback = item;
+                    }
+                }
+                catch
                 {
-                    fallback = item;
+                    // Skip malformed third-party modded item entries
                 }
             }
 

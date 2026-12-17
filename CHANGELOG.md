@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.7 - Item Dictionary & Shop Registration Reliability Fix
+- Fixed `DinkItem` missing from `StatsManager.itemDictionary` on the host (caused by `REPOLib._initialItemsRegistered` queueing timing and `LoadGame` / `ResetAllStats` dictionary resets), which caused both the missing shop upgrade and LateJoin+'s `"The host's game has no item ..."` spawn error.
+- Added `EnsureItemInStatsManager()` (inserting into `itemDictionary` and `item*` stat dictionaries immediately and verifying the `"Items/Item Upgrade Dink Length"` network prefab), `HideFlags.DontUnloadUnusedAsset` on runtime ScriptableObjects, `Resources` template fallbacks, and hooks on `StatsManager.LoadGame`, `StatsManager.ResetAllStats`, `ShopManager.ShopInitialize`, and `ShopManager.GetAllItemsFromStatsManager`.
+
 ## 1.0.6 - Customizer Cursor Overlay Fix
 - Replaced `GUI.Window` with a draggable `GUI.Box` + `GUILayout.BeginArea` panel and rendered a crisp software cursor overlay on top of the F7 **Dink Customizer** window and floating button so the mouse never disappears underneath the UI.
 
